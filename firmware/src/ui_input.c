@@ -1548,7 +1548,7 @@ static void ui_notices(void)
 static void ui_input(void)
 {
     uint32_t pressed = fm1_input_edges(0), notes = fm1_input_note_edges(), now = fm1_ticks(), id, b, k;
-    uint32_t home, rec, save;
+    uint32_t home, rec, save, profile_keys = 0;
     uint32_t oct;
     uint32_t lay, combo = 0, lytap, lkeys, glo, kq = 0;
     int32_t s, sel = 0, ks[4] = {0, 0, 0, 0};
@@ -1570,8 +1570,10 @@ static void ui_input(void)
         usb_serial_apply();                             /* (MENU > USB SERIAL: when the menu has closed) */
     settings_later_poll();                              /* (#197: LIST / FAV written once the view is left or idle) */
     follow_poll();                                      /* (1.6, #242: SEQ's roll follows the play position) */
-    if (scr_input(pressed, notes))                      /* MENU > SCREEN OFF: dark, or the wake gesture: swallowed */
+    if (scr_input(pressed, notes)) {                    /* MENU > SCREEN OFF: dark, or the wake gesture: swallowed */
+        kb_env_mask = 0;
         return;                                         /* (before the buttons' timers: no tap or hold after it) */
+    }
     if (mom.n && !mom_down()) {                         /* MOMENTARY: LFO let go (or the menu, a layer ..): back */
         mom_restore();
         ui_message("BACK");
@@ -1592,6 +1594,8 @@ static void ui_input(void)
     oct = oct_taps(pressed, ui.menu || ui.confirm || act_cols() || name_on() || layer_set_open() || ui.ml.on);
     oct = layer_oct(pressed, oct);                      /* (a SET layer's OCT-: put back) */
     layer_masks();                                      /* seq.c: keys pressed with a layer's button are its own */
+    kb_env_mask = (!ui.menu && !ui.confirm && !ui.uboot && !name_on() && !ui.ly)
+                ? (1u << panel.btn[B_ENV]) : 0u;
     lay = layer_held();
     glo = lay && ui.ly == LAYER_GLO;                    /* GLO held: SELECT is the tempo, BPM LOCK or not (#58) */
     if (!layer_allowed()) {
@@ -1637,6 +1641,29 @@ static void ui_input(void)
     }
     lytap = layer_gesture(now, combo);
     layer_show();
+    profile_keys = kb_ash_profile_take();
+    if (profile_keys) {
+        static const uint8_t ASH_PROFILE_ENGINE[11] = {
+            0u, 12u, 2u, 3u, 4u, 5u, 6u, 8u, 9u, 11u, 10u
+        }; /* ANALOG, FM6, PHASE, LOFI, SAMPLE, FORMANT, TRIO, GRAIN, PHYS, NOISE, DRUM */
+        notes &= ~profile_keys;
+        pressed &= ~(1u << panel.btn[B_ENV]);
+        ui.pg_down &= (uint16_t)~(1u << panel.btn[B_ENV]);
+        for (k = 0; k < 27u; k++) {
+            uint32_t e;
+            if (!((profile_keys >> k) & 1u) || !key_black(k))
+                continue;
+            e = ASH_PROFILE_ENGINE[key_place(k) % 11u];
+            if (!ui.home && TSEL->eng_req == e) {
+                go_home();
+            } else {
+                if (TSEL->eng_req != e)
+                    select_engine(e);
+                open_family(FAM_ENV);
+            }
+            break; /* one physical chord selects one instrument */
+        }
+    }
     layer_keys(lkeys);
     for (k = 0; k < 4u; k++)
         if (ks[k]) {
@@ -1674,6 +1701,7 @@ static void ui_input(void)
         if (ui.save_t0)
             ui.save_t0 |= 2u;
         ui.pg_down = 0;
+        kb_env_mask = 0;
         if (!ui.home_t0)
             menu_input(oct);
         return;
@@ -1682,6 +1710,7 @@ static void ui_input(void)
         if (ui.save_t0)                                 /* SAVE does nothing */
             ui.save_t0 |= 2u;
         ui.pg_down = 0;
+        kb_env_mask = 0;
         name_input(notes, oct);
         return;
     }
@@ -1750,6 +1779,7 @@ static void ui_input(void)
             ui.force = 1;
         }
         ui.pg_down = 0;
+        kb_env_mask = 0;
         enc_drop();
         return;
     }

@@ -1258,6 +1258,25 @@ static int test_grid(void)
     fm1_in.notes = 0;
     keyboard_block();
     bad += check("grid keys in the ISR: white keys and ACC silent, black key 4 plays HAT CL (42)", ok);
+    /* ASH: ENV + a black key must be consumed as an instrument shortcut, never as a grid lane. */
+    {
+        step_t before = t->step[4];
+        kb_env_mask = 1u << panel.btn[B_ENV];
+        btn_down(B_ENV);
+        fm1_in.notes = 1u << key_at(1, 0);
+        keyboard_block();
+        ok = kb_note[key_at(1, 0)] == KB_SILENT;
+        fm1_in.notes = 0;
+        keyboard_block();
+        btn_up(B_ENV);
+        frame();                                      /* UI consumes the ISR's pending profile event */
+        ok &= t->eng_req == 0u && !memcmp(&before, &t->step[4], sizeof before);
+        bad += check("ASH ENV + black key selects ANALOG without playing a note or editing a grid step", ok);
+        set_engine_of(t, ENGI_DRUM);
+        t->engine = t->eng_req;
+        open_family(FAM_SEQ);
+        frame();
+    }
     /* live recording on the grid: armed and playing, a lane key records its hit at the play head */
     track_defaults_steps(t);
     song.rec = 1;

@@ -34,6 +34,16 @@ static const uint16_t SCALE_MASK[] = {
 
 #define KB_SILENT 255u
 static uint32_t kb_prev;
+/* ASH SYNTH LAB: ENV + black key selects an instrument. The audio ISR silences the
+ * key immediately and hands the selection to the UI thread; no UI work runs in the ISR. */
+volatile uint32_t kb_env_mask;
+static volatile uint32_t kb_ash_profile_pending;
+static uint32_t kb_ash_profile_take(void)
+{
+    uint32_t keys = kb_ash_profile_pending;
+    kb_ash_profile_pending = 0;
+    return keys;
+}
 static volatile uint8_t kb_boot_hold;    /* #137: set from power-on to the end of the splash (main.c): the keys sound nothing,
                                           * and one held across its end stays silent until it is let go and pressed again */
 static uint8_t kb_note[27], kb_trk[27];  /* per key: the note it started and on which track */
@@ -834,6 +844,11 @@ static void keyboard_block(void)
             kb_trk[k] = song.sel;
             if (kb_asleep) {                      /* (SCREEN OFF: the wake press is swallowed) */
                 kb_note[k] = KB_SILENT;
+                continue;
+            }
+            if ((fm1_in.buttons & kb_env_mask) && key_black(k)) { /* ASH: ENV + any black key is a synth shortcut */
+                kb_note[k] = KB_SILENT;
+                kb_ash_profile_pending |= 1u << k;
                 continue;
             }
             if (lay) {                            /* a layer's button held (or locked): the key is the layer's */

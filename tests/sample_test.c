@@ -172,6 +172,26 @@ static int pitch_ok(const char *what, uint32_t note)
     return ok;
 }
 
+/* A stale/corrupt per-voice zone must end safely before any zone-table dereference. */
+static int invalid_zone_guard(uint32_t zi)
+{
+    track_t *t = &trk[0];
+    voice_t *v;
+    int32_t o[2 * CTL];
+    host_tracks_init();
+    host_preset(t, ENGI_SAMPLE, 0);
+    t->p[P_E0] = 0;
+    t->p[P_ATK] = 0;
+    t->p[P_SUS] = 127;
+    trk_note_on(t, 60, 100);
+    v = voice_of(t, 60);
+    if (!v)
+        return 0;
+    v->s[4] = (int32_t)zi;
+    mix_block(o, CTL);
+    return !v->active;
+}
+
 int main(int argc, char **argv)
 {
     static const uint8_t NOTES[] = {36, 45, 48, 55, 59, 60, 64, 69, 72, 79, 84, 96};
@@ -190,11 +210,24 @@ int main(int argc, char **argv)
         const smp_set_t *s = &SMP_SETS[0];
         const smp_zone_t *z = &SMP_ZONES[s->z0];
         uint32_t bytes = 0, ok = s->nz == 5u;
-        check("PIANO: SET 0, its aliases 1 and 4 the same zones; FLUTE 2, SAX 3, USR1..3 5..7; 4 presets",
+        check("PIANO: legacy aliases, FLUTE / SAX, USR1..3 and all 19 ASH SAMPLE profiles",
               SMP_NSETS == 5u && str_eq(SMP_SETS[0].name, "PIANO") && SMP_SETS[1].z0 == s->z0 && SMP_SETS[4].z0 == s->z0 &&
               SMP_SETS[1].nz == s->nz && SMP_SETS[4].nz == s->nz && str_eq(SMP_SETS[2].name, "FLUTE") &&
               str_eq(SMP_SETS[3].name, "SAX") && str_eq(SMP_ALL_NAMES[5], "USR1") && ENG_SAMPLE.edit[0].max == 7 &&
-              ENG_SAMPLE.npresets == 4u);
+              ENG_SAMPLE.npresets == 24u && str_eq(ENG_SAMPLE.presets[4].name, "PIANO") &&
+              str_eq(ENG_SAMPLE.presets[5].name, "ASH PIANO") && str_eq(ENG_SAMPLE.presets[11].name, "SAX GRAIN") &&
+              str_eq(ENG_SAMPLE.presets[12].name, "TRIBE HIT") &&
+              str_eq(ENG_SAMPLE.presets[13].name, "SUB PIANO") &&
+              str_eq(ENG_SAMPLE.presets[14].name, "FLUTE RITUAL") &&
+              str_eq(ENG_SAMPLE.presets[15].name, "SUB SAX") &&
+              str_eq(ENG_SAMPLE.presets[16].name, "RITUAL SAX") &&
+              str_eq(ENG_SAMPLE.presets[17].name, "SUB CHANT") &&
+              str_eq(ENG_SAMPLE.presets[18].name, "SUB PIANO EDGE") &&
+              str_eq(ENG_SAMPLE.presets[19].name, "PIANO GLASS") &&
+              str_eq(ENG_SAMPLE.presets[20].name, "FLUTE DUST") &&
+              str_eq(ENG_SAMPLE.presets[21].name, "FLUTE CUT") &&
+              str_eq(ENG_SAMPLE.presets[22].name, "SAX IRON") &&
+              str_eq(ENG_SAMPLE.presets[23].name, "SAX SHADOW"));
         for (i = 0; ok && i < 5u; i++) {
             bytes += (z[i].n + 1u) / 2u;
             ok &= z[i].rate == 32768u && z[i].root16 == ROOT[i] * 16u && z[i].lo == LO[i] && z[i].hi == HI[i] &&
@@ -260,6 +293,58 @@ int main(int argc, char **argv)
                  same, (uint32_t)sizeof NOTES);
         check(m, same == sizeof NOTES);
     }
+    /* 4: a user slot is accepted atomically and can recover after a bad header or zone.
+     * Keep a copy of the known-good legacy piano image: these are boot/upload rescans, not audio edits. */
+    {
+        smp_user_hdr_t saved = *(const smp_user_hdr_t *)host_slots;
+        uint32_t k;
+        ((smp_user_hdr_t *)host_slots)->version = 2u;
+        smp_user_scan(0);
+        check("USR1: unsupported header version rejects the whole slot",
+              !usr_nz[0] && smp_set_missing(SMP_NSETS) && !usr_zone[0][0].n && !usr_zone[0][15].n);
+        render(ENGI_SAMPLE, (int16_t)SMP_NSETS, 60, 0, &zone);
+        check("USR1: missing-slot fallback remains audible and pitched", rms(FS / 5u, FS / 4u) > 100.0 &&
+              pitch_ok("missing-slot sine fallback", 60));
+        *(smp_user_hdr_t *)host_slots = saved;
+        ((smp_user_hdr_t *)host_slots)->zone[2].off = saved.data_len + 1u;
+        smp_user_scan(0);
+        {
+            int empty = !usr_nz[0] && smp_set_missing(SMP_NSETS);
+            for (k = 0; k < 16u; k++)
+                empty &= !usr_zone[0][k].n;
+            check("USR1: one out-of-range zone rejects all zones (no partially trusted bank)", empty);
+        }
+        *(smp_user_hdr_t *)host_slots = saved;
+        ((smp_user_hdr_t *)host_slots)->zone[2].off = UINT32_MAX;
+        smp_user_scan(0);
+        check("USR1: maximum corrupt zone offset rejects the entire slot before address rebasing",
+              !usr_nz[0] && smp_set_missing(SMP_NSETS) && !usr_zone[0][0].n && !usr_zone[0][15].n);
+        *(smp_user_hdr_t *)host_slots = saved;
+        ((smp_user_hdr_t *)host_slots)->zone[0].hi = 128u;
+        smp_user_scan(0);
+        check("USR1: a key range above MIDI note 127 rejects the whole slot",
+              !usr_nz[0] && smp_set_missing(SMP_NSETS) && !usr_zone[0][0].n);
+        *(smp_user_hdr_t *)host_slots = saved;
+        ((smp_user_hdr_t *)host_slots)->zone[0].looped = 2u;
+        smp_user_scan(0);
+        check("USR1: a non-boolean loop flag rejects the whole slot",
+              !usr_nz[0] && smp_set_missing(SMP_NSETS) && !usr_zone[0][0].n);
+        *(smp_user_hdr_t *)host_slots = saved;
+        smp_user_scan(0);
+        check("USR1: restoring a valid header/data image recovers all five zones",
+              usr_nz[0] == 5u && usr_zone[0][0].n == 16537u && usr_zone[0][4].n == 16537u &&
+              !smp_set_missing(SMP_NSETS));
+        render(ENGI_SAMPLE, (int16_t)SMP_NSETS, 60, 0, &zone);
+        check("USR1: recovered slot selects its middle-C zone again", zone == 0x8000 + 2);
+    }
+    check("SAMPLE: corrupt built-in zone index ends the voice without an out-of-bounds read",
+          invalid_zone_guard(0x7FFFu));
+    check("SAMPLE: corrupt user-slot index ends the voice without an out-of-bounds read",
+          invalid_zone_guard(0x8000u | (3u << 5)));
+    check("SAMPLE: reserved high bits cannot alias a valid user zone",
+          invalid_zone_guard(0x18000u));
+    check("SAMPLE: reserved low bits cannot alias a valid user zone",
+          invalid_zone_guard(0x8010u));
     printf("sample: %s\n", fails ? "FAILED" : "all checks ok");
     return fails != 0;
 }

@@ -215,7 +215,31 @@ static void upf_track_load(track_t *t, uint32_t k)
 static int upf_store(uint32_t k, uint32_t tr)
 {
     uint8_t pk[FM6_PACKED];
+    upf_ent_t old;
+    uint32_t was_valid, was_used;
+    int rc;
+    if (k >= UP_SLOTS)
+        return 2;
+    /* The record is committed before its patch. If the patch object's A/B
+     * write fails, keep the RAM mirror consistent with flash: the previous
+     * entry (if any) belongs to the old record and must not appear usable
+     * for the newly written one. */
+    was_valid = (uint32_t)upf_valid(&upf);
+    if (!was_valid)
+        upf_empty();
+    old = upf.e[k];
+    was_used = (upf.used >> k) & 1u;
     fm6_pack(fm6_patch[tr % NTRK], pk);
     upf_set(k, pk);
-    return upf_save();
+    rc = upf_save();
+    if (rc == 2) {
+        if (!was_valid) {
+            upf_empty();
+        } else {
+            upf.e[k] = old;
+            if (was_used) upf.used |= 1u << k;
+            else upf.used &= ~(1u << k);
+        }
+    }
+    return rc;
 }

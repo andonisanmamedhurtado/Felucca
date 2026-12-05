@@ -188,7 +188,7 @@ static void adp_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const v
             }
         }
         s = sv->o0 + (((sv->o1 - sv->o0) * (int32_t)(ph >> 1)) >> 15);
-        out[i] += voice_amp(s, m, i) << ADP_VOL_SH;     /* (the headroom, made up) */
+        out[i] += voice_amp(s, m, i) * (1 << ADP_VOL_SH);     /* (the headroom, made up) */
     }
 }
 

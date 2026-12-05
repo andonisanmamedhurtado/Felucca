@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* Shared PER4 layout: each feature updates only its own fields, preserving
+/* Shared PER5 layout: each feature updates only its own fields, preserving
  * the other feature's saved preferences when either is built independently.
- * PER1/PER2 are upstream; PER3 added bold; PER4 added favorites.
+ * PER1/PER2 are upstream; PER3 added bold; PER4 added favorites; PER5 adds ASH EQ.
  * palette: UI_PAL_TAG + index; an old id (below 20, earlier firmware) is migrated on import.
  * bold: no longer used (one font weight); kept as it was saved, unless it holds the HOLD setting (panel.c).
  * zoom: no longer used (the large readout); kept as it was saved, unless it holds the LEDS setting (panel.c).
@@ -25,17 +25,27 @@ typedef struct {
     panel_t panel;
     uint32_t bold;
     struct { uint8_t factory[16][32]; uint32_t user, filter; } favorites;
+    int8_t eq_track[NTRK][4];
+    int8_t eq_master[4];
 } persist_t;
-#define PERSIST_MAGIC 0x50455234u
+#define PERSIST_MAGIC 0x50455235u
+
+/* Keep persistence migration self-contained: the standalone settings regression
+ * harness does not link the UI's generic clamp helper. */
+static int32_t settings_clamp_eq(int32_t value)
+{
+    return value < -12 ? -12 : value > 12 ? 12 : value;
+}
 
 /* Normalize in place; 1 = current, 2 = migrated, 0 = invalid. */
 static int settings_import(persist_t *p, int n)
 {
     int current = n == (int)sizeof *p && p->magic == PERSIST_MAGIC;
-    int old3 = n == (int)(sizeof *p - sizeof p->favorites) && p->magic == 0x50455233u;
-    int old2 = n == (int)(sizeof *p - sizeof p->favorites - sizeof p->bold) && p->magic == 0x50455232u;
+    int old4 = n == (int)(sizeof *p - sizeof p->eq_track - sizeof p->eq_master) && p->magic == 0x50455234u;
+    int old3 = n == (int)(sizeof *p - sizeof p->favorites - sizeof p->eq_track - sizeof p->eq_master) && p->magic == 0x50455233u;
+    int old2 = n == (int)(sizeof *p - sizeof p->favorites - sizeof p->eq_track - sizeof p->eq_master - sizeof p->bold) && p->magic == 0x50455232u;
     int old1 = n == (int)(8u + sizeof(panel_t)) && p->magic == 0x50455231u;
-    if (!(current || old3 || old2 || old1)) return 0;
+    if (!(current || old4 || old3 || old2 || old1)) return 0;
     if (old1) {
         panel_t old;
         memcpy(&old, (uint8_t *)p + 8, sizeof old);
@@ -43,7 +53,11 @@ static int settings_import(persist_t *p, int n)
         p->lowcut = p->zoom = 0;
     }
     if (old1 || old2) p->bold = 0;
-    if (!current) memset(&p->favorites, 0, sizeof p->favorites);
+    if (!current && !old4) memset(&p->favorites, 0, sizeof p->favorites);
+    if (!current) {
+        memset(p->eq_track, 0, sizeof p->eq_track);
+        memset(p->eq_master, 0, sizeof p->eq_master);
+    }
     if (p->favorites.factory[15][29] > 1u)        /* STYLE (ui.c ui_style): 2, the retired PIXEL = LINE; unknown = FLAT */
         p->favorites.factory[15][29] = p->favorites.factory[15][29] == 2u ? 1u : 0u;
     {   /* CLICK, CLICK LEVEL, COUNT-IN (ui.c ui_rec_prefs): two bits each, 3 is no value: the default (0) */
@@ -55,7 +69,7 @@ static int settings_import(persist_t *p, int n)
     }
     if (p->favorites.factory[15][27] > 7u)         /* SCREEN OFF (1.1.5, ui.c SCR_CODE): unknown = 0 (NEVER since 1.1.5.1) */
         p->favorites.factory[15][27] = 0;
-    if (p->favorites.factory[15][11] > 8u)         /* PRESETS LIST's category (1.2, ui.c ui_lcat, CAT_*): unknown = none */
+    if (p->favorites.factory[15][11] > 8u && p->favorites.factory[15][11] != 0xFFu) /* PRESETS LIST: 0xFF = ENGINE, unknown = ALL */
         p->favorites.factory[15][11] = 0;
     /* [15][26] HOME (1.3, ui.c ui_home_view): kept as saved; a value this firmware does not know draws SCOPE */
     {   /* CUSTOM (1.6, #244, favorites.c ui_cpal): [15][0..9] five RGB565 colours, [12] bit 0 stored, bit 1 in use, bit 2 the 1.7 layout. Anything else
@@ -95,6 +109,14 @@ static int settings_import(persist_t *p, int n)
 #endif
 #endif
     if (p->panel.magic == PANEL_MAGIC) panel = p->panel;
+    {   /* PER5: independent EQ per part and on MASTER; PER4 and earlier default to flat. */
+        uint32_t t, k;
+        for (t = 0; t < NTRK; t++)
+            for (k = 0; k < 4u; k++)
+                ash_eq_track[t][k] = (int8_t)settings_clamp_eq(p->eq_track[t][k]);
+        for (k = 0; k < 4u; k++)
+            ash_eq_master[k] = (int8_t)settings_clamp_eq(p->eq_master[k]);
+    }
     return current ? 1 : 2;
 }
 
@@ -108,6 +130,8 @@ static void settings_export(persist_t *p)
     p->zoom = settings.zoom = leds_to_stored(settings.zoom, settings_leds);
     p->panel = panel;
     p->bold = hold_to_stored(p->bold, settings_hold);
+    memcpy(p->eq_track, ash_eq_track, sizeof p->eq_track);
+    memcpy(p->eq_master, ash_eq_master, sizeof p->eq_master);
 #ifdef FELUCCA_FAVORITES
     memcpy(&p->favorites, &favorites, sizeof favorites);
 #endif

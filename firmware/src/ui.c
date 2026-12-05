@@ -159,6 +159,7 @@ static uint8_t sync_reload;                  /* engine / preset / project / user
 
 static struct {
     uint8_t home;
+    uint8_t eq_open, eq_master, eq_track; /* ASH EQ overlay: master or the selected part at entry */
     uint8_t page;                /* index into PAGES */
     uint8_t fam_last[FAM_COUNT]; /* last page used per family */
     uint8_t bank;                /* SEQ: 16-step bank (follows the cursor) */
@@ -490,12 +491,12 @@ static void chain_play_ui(void)
     uint32_t rc = chain_prepare();
     if (!rc) {
         ui.force = 1;
-    } else if (rc >= 3u) {
+    } else if (rc >= 4u) {
         char b[8] = "A EMPTY";
-        b[0] = (char)('A' + rc - 3u);
+        b[0] = (char)('A' + rc - 4u);
         ui_say("PATTERN ", b);
     } else {
-        ui_message(rc == 1u ? "ADD A SECTION" : "STOP FIRST");
+        ui_message(rc == 1u ? "ADD A SECTION" : rc == 3u ? "EXIT STEP REC" : "STOP FIRST");
     }
 }
 
@@ -596,6 +597,32 @@ static uint32_t note_set_len(track_t *t, uint32_t i, uint32_t want)
  * steps: the grid shows a step's notes on their lanes (eng_drum.c step_lanes) and an edit makes the lane its
  * own (grid_own). Live recording on a DRUM track writes hits (seq.c rec_note) */
 static int grid_on(void) { return !ui.home && !ui.menu && !ui.confirm && cur_page()->graph == GR_ROLL && drum_track(TSEL); }
+/* ASH SYNTH LAB: STEP REC remains the original note-entry mode. The spare ACC black key
+ * explicitly switches its keyboard to the 16-step grid; this keeps the original cursor/chord
+ * recording gesture intact while making the grid available without adding a physical button. */
+/* The grid/note-entry choice belongs to each track, like STEP REC itself:
+ * switching tracks must not silently change another part's keyboard mode. */
+static uint8_t ash_melodic_grid[NTRK];
+static int melodic_grid_allowed(void)
+{
+    return !ui.home && !ui.menu && !ui.confirm && cur_page()->graph == GR_ROLL &&
+           !drum_track(TSEL) && ((step_record_mask >> song.sel) & 1u);
+}
+static int melodic_grid_on(void)
+{
+    if (!melodic_grid_allowed())
+        ash_melodic_grid[song.sel] = 0;
+    return ash_melodic_grid[song.sel] != 0u;
+}
+static void melodic_grid_toggle(void)
+{
+    if (!melodic_grid_allowed())
+        return;
+    ash_melodic_grid[song.sel] ^= 1u;
+    ui.force = 1;
+    ui_message(ash_melodic_grid[song.sel] ? "STEP GRID" : "STEP NOTES");
+}
+static int step_grid_on(void) { return grid_on() || melodic_grid_on(); }
 /* SEQ > DETAIL (1.5.1, Discussion #199; params.c, between STEP and AUTOMATION): a step page as STEP (the cursor, the
  * roll's keys, the grid's lane and page keys), its knobs the cursor step's CHANCE RATCH NUDGE VEL (ui_input.c sd_turn),
  * its panel their lanes (ui_graph.c graph_detail). No state of its own: the page is what says so */
@@ -680,15 +707,33 @@ static void grid_acc(track_t *t, uint32_t i, uint32_t l, uint32_t on)
 static void cursor_set(int32_t c)
 {
     int32_t len = TSEL->p[P_SLEN] > 0 ? TSEL->p[P_SLEN] : 1;
-    ui.cursor = (uint8_t)((c % len + len) % len);
+    if (len > (int32_t)NSTEP)
+        len = (int32_t)NSTEP;
+    if (c < 0)
+        c = ((c % len) + len) % len;
+    else
+        c %= len;
+    ui.cursor = (uint8_t)c;
     ui.bank = (uint8_t)(ui.cursor / 16u);
     ui.entry_open = 0;
 }
 
-static void cursor_fix(void)                           /* LEN got shorter: onto the last step */
+static void cursor_fix(void)                           /* LEN changed: keep cursor and viewport bank in range */
 {
-    if (ui.cursor >= (uint32_t)TSEL->p[P_SLEN])
-        cursor_set(TSEL->p[P_SLEN] - 1);
+    uint32_t len = TSEL->p[P_SLEN] > 0 ? (uint32_t)TSEL->p[P_SLEN] : 1u;
+    uint32_t pages;
+    if (len > NSTEP)
+        len = NSTEP;
+    if (ui.cursor >= len) {
+        cursor_set((int32_t)len - 1);
+        return;
+    }
+    /* The viewport may follow the playhead independently of the edit cursor.
+     * Only clamp it when LEN removes that page; cursor_set() handles actual
+     * cursor moves and selects their page. */
+    pages = (len + 15u) / 16u;
+    if (ui.bank >= pages)
+        ui.bank = (uint8_t)(pages - 1u);
 }
 
 /* COLOR's value v (the menu, the editor): a built-in palette, or CUSTOM when one is stored */
@@ -797,6 +842,27 @@ static void go_home(void)
     song.seq_mode = 0;
     ui.force = 1;
     help_start();
+}
+
+/* A track or engine can change without changing the current page (MIDI AUTO
+ * SELECT, PRESETS, quick engine select). Reconcile engine-specific pages at
+ * that boundary so the UI never keeps drawing a page hidden for the new part. */
+static void page_reconcile(void)
+{
+    uint32_t fam, i;
+    if (ui.home || page_visible(ui.page))
+        return;
+    fam = cur_page()->fam;
+    for (i = 0; i < NPAGES; i++)
+        if (PAGES[i].fam == fam && page_visible(i))
+            break;
+    if (i < NPAGES) {
+        ui.page = (uint8_t)i;
+        ui.fam_last[fam] = ui.page;
+        page_entered();
+    } else {
+        go_home();
+    }
 }
 
 /* HOME tapped (1.2): HOME -> MIXER (up to 1.1.5 GLO's first page) -> CLOCK (up to 1.1.5 GLO > GLOBAL) -> HOME; from any
@@ -1508,10 +1574,14 @@ static void track_defaults(track_t *t)
     track_defaults_steps(t);
 }
 
-/* switch engine (its defaults + first preset) and say so */
+/* switch engine (its defaults + first preset) and say so. Engine-specific pages
+ * must not remain selected when the new engine cannot display them (DRUM lanes,
+ * ANALOG filter, FM6 operators, SLICES). Keep the current family where possible;
+ * otherwise return HOME rather than leaving a stale page on screen. */
 static void select_engine(uint32_t e)
 {
     set_engine(e);
+    page_reconcile();
     ui_say("ENGINE ", ENGINES[TSEL->eng_req]->name);
     ui.force = 1;
 }
@@ -1550,25 +1620,36 @@ static uint32_t preset_all_at(uint32_t n, uint32_t *k)
     return e;
 }
 
-/* PRESETS > LIST (KNOB 4): ALL, FAV (favorites.filter, as up to 1.1.5), or one category (1.2, Discussion #90: BASS ..
- * OTHER, category.c): the list mode 0 ALL, 1 FAV, 1 + CAT_* a category. The category is kept with the settings in a
- * byte no engine uses (ui_lcat: 0 = none; firmware before reads ALL there, and favorites.filter stays 0 / 1 for it, the
- * editor and backups); the PRESETS knob and page browse that list */
+/* PRESETS > LIST (KNOB 4): ALL, FAV, a category, or ENGINE (the selected track's engine).
+ * ui_lcat lives in the same unused settings byte as the categories; 0xFF means ENGINE. Older firmware treats
+ * that unknown value as ALL, so the existing PER format and factory/user preset records stay unchanged. */
 #define ui_lcat (favorites.factory[15][11])
-#define LIST_N (1u + CAT_N)                              /* ALL FAV BASS LEAD PAD PLUCK KEYS DRUM FX OTHER */
-static uint32_t list_mode(void) { return favorites.filter ? 1u : ui_lcat && ui_lcat < CAT_N ? 1u + ui_lcat : 0u; }
+static uint32_t up_engine(uint32_t k);                 /* upreset.c: user presets follow their owning engine */
+#define LIST_ENGINE (1u + CAT_N)
+#define LIST_N (2u + CAT_N)                              /* ALL FAV BASS LEAD PAD PLUCK KEYS DRUM FX OTHER ENGINE */
+static uint32_t list_mode(void)
+{
+    return favorites.filter ? 1u : ui_lcat == 0xFFu ? LIST_ENGINE :
+           ui_lcat && ui_lcat < CAT_N ? 1u + ui_lcat : 0u;
+}
 static void list_set(uint32_t m)
 {
     favorites.filter = m == 1u;
-    ui_lcat = (uint8_t)(m >= 2u && m < LIST_N ? m - 1u : 0u);
+    ui_lcat = m == LIST_ENGINE ? 0xFFu : (uint8_t)(m >= 2u && m < LIST_ENGINE ? m - 1u : 0u);
 }
-static const char *list_name(uint32_t m) { return m == 0u ? "ALL" : m == 1u ? "FAV" : CAT_NAME[(m - 1u) % CAT_N]; }
+static const char *list_name(uint32_t m)
+{
+    return m == LIST_ENGINE ? "ENGINE" : m == 0u ? "ALL" : m == 1u ? "FAV" : CAT_NAME[(m - 1u) % CAT_N];
+}
 /* the category of list entry e, k (preset_all_at: NENGINES = user preset k) */
 static uint32_t sound_cat(uint32_t e, uint32_t k) { return e == NENGINES ? up_cat(k) : preset_cat(e, k); }
 static int list_keep(uint32_t e, uint32_t k)
 {
     uint32_t m = list_mode();
-    return m == 1u ? favorite_has(e, k) : m ? sound_cat(e, k) == m - 1u : 1;
+    if (m == 1u) return favorite_has(e, k);
+    if (m == LIST_ENGINE)
+        return e == NENGINES ? up_engine(k) == TSEL->eng_req : e == TSEL->eng_req;
+    return m ? sound_cat(e, k) == m - 1u : 1;
 }
 /* the category of the sound track t plays: its user preset's, else its factory preset's (the NAME screen's default) */
 static uint32_t track_cat(const track_t *t)
@@ -1758,6 +1839,7 @@ static void track_select(uint32_t i)
     ui.bank = 0;
     follow.hold = 0;                             /* (1.6, #242: the roll follows the new track's playhead) */
     sync_reload = 1;
+    page_reconcile();
     ui.force = 1;
 }
 

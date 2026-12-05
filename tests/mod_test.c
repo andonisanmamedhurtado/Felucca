@@ -68,6 +68,118 @@ static uint32_t edit_by_label(uint32_t e, const char *l, uint32_t fallback)   /*
             return k;
     return fallback;
 }
+static void fresh(uint32_t e, uint32_t pi);
+
+static void test_engine_control_contract(void)
+{
+    static const char *const required[] = {
+        "ANALOG", "FM6", "PHASE", "LOFI", "SAMPLE", "VOICE",
+        "TRIO", "WHEEL", "GRAIN", "PHYS", "NOISE"
+    };
+    track_t *t = &trk[0];
+    uint32_t i, k, q, found = 0;
+    fresh(0, 0);
+    for (i = 0; i < NENGINES; i++) {
+        for (k = 0; k < NELEM(required); k++)
+            if (str_eq(ENGINES[i]->name, required[k]))
+                found++;
+    }
+    check("all eleven ASH synth engines are registered exactly once", found == NELEM(required));
+    for (i = 0; i < NELEM(required); i++) {
+        uint32_t e = NENGINES;
+        for (k = 0; k < NENGINES; k++)
+            if (str_eq(ENGINES[k]->name, required[i])) {
+                e = k;
+                break;
+            }
+        if (e == NENGINES) {
+            check("required synth engine is present", 0);
+            continue;
+        }
+        t->eng_req = (uint8_t)e;
+        t->engine = (uint8_t)e;
+        t->p[P_E0] = ENGINES[e]->edit[0].def;
+        {
+            uint32_t rank = eng_rank(e), next = eng_step(e, 1);
+            char label[64];
+            snprintf(label, sizeof label, "%s is selectable in the engine cycle", required[i]);
+            check(label, rank < NENG_SHOWN && eng_vis(rank) == e);
+            snprintf(label, sizeof label, "%s next/previous engine navigation wraps correctly", required[i]);
+            check(label, eng_step(next, -1) == e);
+        }
+        check("engine has a DSP render callback and factory controls",
+              ENGINES[e]->render != 0 && ENGINES[e]->presets != 0 && ENGINES[e]->npresets != 0);
+        for (k = 0; k < ENGINES[e]->npresets; k++) {
+            uint32_t q;
+            char label[64];
+            const preset_t *pr = &ENGINES[e]->presets[k];
+            snprintf(label, sizeof label, "%s preset %u has a name", required[i], (unsigned)k + 1u);
+            check(label, pr->name && pr->name[0]);
+            for (q = 0; q < 8u; q++) {
+                const param_desc_t *d = &ENGINES[e]->edit[q];
+                snprintf(label, sizeof label, "%s preset %u E%u fits its control range",
+                         required[i], (unsigned)k + 1u, (unsigned)q + 1u);
+                check(label, pr->e[q] >= d->min && pr->e[q] <= d->max);
+                t->p[P_E0 + q] = pr->e[q];
+            }
+            /* Validate the mode-aware UI and modulation schemas with this exact preset loaded.
+             * PHYS / ANALOG / LOFI / NOISE change some labels or enum metadata by E1 mode. */
+            for (q = 0; q < 8u; q++) {
+                const param_desc_t *d = track_desc(t, P_E0 + q);
+                const param_desc_t *md = mod_engine_desc(t, P_E0 + q);
+                snprintf(label, sizeof label, "%s preset %u E%u has a valid active-mode descriptor",
+                         required[i], (unsigned)k + 1u, (unsigned)q + 1u);
+                check(label, d && d->label && d->min <= d->max &&
+                      d->def >= d->min && d->def <= d->max);
+                snprintf(label, sizeof label, "%s preset %u E%u fits active-mode range",
+                         required[i], (unsigned)k + 1u, (unsigned)q + 1u);
+                check(label, d && pr->e[q] >= d->min && pr->e[q] <= d->max);
+                snprintf(label, sizeof label, "%s preset %u E%u EDIT/MOD descriptor parity",
+                         required[i], (unsigned)k + 1u, (unsigned)q + 1u);
+                check(label, md && d && str_eq(md->label, d->label) &&
+                      md->min == d->min && md->max == d->max &&
+                      md->fmt == d->fmt && md->names == d->names);
+            }
+            for (q = 0; q < 4u; q++) {
+                uint32_t id = ENGINES[e]->knob[q], z;
+                const param_desc_t *d = id < P_COUNT ? track_desc(t, id) : 0;
+                snprintf(label, sizeof label, "%s preset %u KNOB %u resolves in active mode",
+                         required[i], (unsigned)k + 1u, (unsigned)q + 1u);
+                check(label, d && d->label && d->max > d->min);
+                for (z = 0; z < q; z++) {
+                    snprintf(label, sizeof label, "%s physical knobs do not collide", required[i]);
+                    check(label, id != ENGINES[e]->knob[z]);
+                }
+            }
+        }
+            for (q = 0; q < 8u; q++)
+                t->p[P_E0 + q] = ENGINES[e]->edit[q].def;
+        for (k = 0; k < 8u; k++) {
+            const param_desc_t *d = track_desc(t, P_E0 + k);
+            char label[48];
+            snprintf(label, sizeof label, "%s E%u descriptor has a valid range", required[i], (unsigned)k + 1u);
+            check(label, d && d->label && d->min <= d->max && d->def >= d->min && d->def <= d->max);
+            {
+                const param_desc_t *md = mod_engine_desc(t, P_E0 + k);
+                snprintf(label, sizeof label, "%s E%u EDIT and MOD descriptors agree", required[i], (unsigned)k + 1u);
+                check(label, md && d && str_eq(md->label, d->label) &&
+                      md->min == d->min && md->max == d->max && md->fmt == d->fmt && md->names == d->names);
+            }
+        }
+        for (k = 0; k < 4u; k++) {
+            uint32_t id = ENGINES[e]->knob[k];
+            const param_desc_t *d = id < P_COUNT ? track_desc(t, id) : 0;
+            char label[48];
+            snprintf(label, sizeof label, "%s KNOB %u maps to an editable parameter", required[i], (unsigned)k + 1u);
+            check(label, d && d->label && d->max > d->min);
+            if (d) {
+                snprintf(label, sizeof label, "%s KNOB %u default is inside its range", required[i], (unsigned)k + 1u);
+                check(label, d->def >= d->min && d->def <= d->max);
+            }
+        }
+    }
+}
+
 static uint32_t preset_by_name(uint32_t e, const char *n)
 {
     uint32_t k;
@@ -326,12 +438,95 @@ static void test_math(void)
     t->mw = 127;
     mod_begin(t);
     check("MODW -> E2 -32: half its range down (TRIO INT2 -24..24: -24)",
-          t->p[P_E0 + 1] == (((((127 * 258) * -32) >> 6) * (ENGINES[e_trio]->edit[1].max - ENGINES[e_trio]->edit[1].min)) >> 15) &&
+          t->p[P_E0 + 1] == (((((127 * 258) * -32) >> 6) * (mod_engine_desc(t, P_E1)->max - mod_engine_desc(t, P_E1)->min)) >> 15) &&
           t->p[P_E0 + 1] < -10);
     mod_end(t);
     check("the engine parameters restored", t->p[P_E0 + k_pw] == 100 && t->p[P_E0 + 1] == 0);
     check("DST names: E1..E8 by the engine's labels", str_eq(mod_dst_name(t, MD_E1 + (int32_t)k_pw), "PW") &&
                                                           str_eq(mod_dst_name(t, MD_CUT), "CUT"));
+
+    /* PHYS changes the meaning (and descriptor) of E1, E5 and E7 with MODEL. Both
+     * the matrix math and its displayed destination names must follow the sounding model. */
+    {
+        uint32_t e_phys = eng_by_name("PHYS");
+        fresh(e_phys, 0);
+        t->p[P_E0] = PM_MODAL;
+        check("PHYS MODAL exposes STRC / BOW descriptors to EDIT and MOD",
+              str_eq(track_desc(t, P_E1)->label, "STRC") &&
+              str_eq(track_desc(t, P_E6)->label, "BOW") &&
+              str_eq(mod_engine_desc(t, P_E1)->label, "STRC") &&
+              str_eq(mod_dst_name(t, MD_E1), "STRC"));
+        t->p[P_E0] = PM_STRING;
+        check("PHYS STRING keeps STRC / BOW descriptors in EDIT and MOD",
+              str_eq(track_desc(t, P_E1)->label, "STRC") &&
+              str_eq(track_desc(t, P_E6)->label, "BOW") &&
+              str_eq(mod_engine_desc(t, P_E1)->label, "STRC") &&
+              str_eq(mod_engine_desc(t, P_E6)->label, "BOW"));
+        t->p[P_E0] = PM_MEMB;
+        check("PHYS MEMB remaps E1 / E7 to HARM / BEND in EDIT and MOD",
+              str_eq(track_desc(t, P_E1)->label, "HARM") &&
+              str_eq(track_desc(t, P_E6)->label, "BEND") &&
+              str_eq(mod_engine_desc(t, P_E1)->label, "HARM") &&
+              str_eq(mod_engine_desc(t, P_E6)->label, "BEND") &&
+              str_eq(mod_dst_name(t, MD_E1), "HARM"));
+        t->p[P_E0] = PM_SYMP;
+        check("PHYS SYMP remaps E1 / E5 / E7 to CHRD / SYMP / BUZZ in EDIT and MOD",
+              str_eq(track_desc(t, P_E1)->label, "CHRD") &&
+              str_eq(track_desc(t, P_E4)->label, "SYMP") &&
+              str_eq(track_desc(t, P_E6)->label, "BUZZ") &&
+              str_eq(mod_engine_desc(t, P_E1)->label, "CHRD") &&
+              str_eq(mod_engine_desc(t, P_E4)->label, "SYMP") &&
+              str_eq(mod_engine_desc(t, P_E6)->label, "BUZZ") &&
+              str_eq(mod_dst_name(t, MD_E1 + 4), "SYMP") &&
+              str_eq(mod_dst_name(t, MD_E1 + 6), "BUZZ"));
+    }
+
+    /* The other mode-dependent engine controls must use the same descriptors in
+     * the matrix as EDIT: ANALOG oscillator modes, LOFI chip modes and NOISE sources. */
+    {
+        uint32_t e = eng_by_name("ANALOG");
+        fresh(e, 0);
+        t->p[P_E0] = AW_SYNC;
+        check("ANALOG SYNC exposes its DTN control name in EDIT and MOD",
+              str_eq(track_desc(t, P_E1)->label, "SYNC") &&
+              str_eq(mod_engine_desc(t, P_E1)->label, "SYNC") &&
+              str_eq(mod_dst_name(t, MD_E1), "SYNC"));
+        t->p[P_E0] = AW_SUB;
+        check("ANALOG SUB exposes its oscillator MIX control name in EDIT and MOD",
+              str_eq(track_desc(t, P_E2)->label, "SUB") &&
+              str_eq(mod_engine_desc(t, P_E2)->label, "SUB"));
+
+        e = eng_by_name("LOFI");
+        fresh(e, 0);
+        t->p[P_E1] = RW_WRAM;
+        check("LOFI WRAM exposes the WAV# table selector in EDIT and MOD",
+              str_eq(track_desc(t, P_E2)->label, "WAV#") &&
+              track_desc(t, P_E2)->names != 0 &&
+              str_eq(mod_engine_desc(t, P_E2)->label, "WAV#") &&
+              mod_engine_desc(t, P_E2)->names != 0);
+        t->p[P_E0] = CHIP_STEP;
+        check("LOFI STEP exposes its stepped-envelope DCY control in EDIT and MOD",
+              str_eq(track_desc(t, P_E3)->label, "DCY") &&
+              track_desc(t, P_E3)->names != 0 &&
+              str_eq(mod_engine_desc(t, P_E3)->label, "DCY") &&
+              mod_engine_desc(t, P_E3)->names != 0);
+
+        e = eng_by_name("NOISE");
+        fresh(e, 0);
+        t->p[P_E0] = NZ_LFSR;
+        check("NOISE LFSR exposes LEN and CLK controls in EDIT and MOD",
+              str_eq(track_desc(t, P_E5)->label, "LEN") &&
+              str_eq(track_desc(t, P_E7)->label, "CLK") &&
+              str_eq(track_desc(t, P_E5)->names[0], "L23") &&
+              str_eq(mod_engine_desc(t, P_E5)->label, "LEN") &&
+              str_eq(mod_engine_desc(t, P_E7)->label, "CLK") &&
+              str_eq(mod_engine_desc(t, P_E5)->names[0], "L23"));
+        t->p[P_E0] = NZ_META;
+        check("NOISE META exposes its own register-length names in EDIT and MOD",
+              str_eq(track_desc(t, P_E5)->names[0], "127") &&
+              str_eq(mod_engine_desc(t, P_E5)->names[0], "127") &&
+              str_eq(mod_dst_name(t, MD_E1 + 5), "LEN"));
+    }
 
     /* per-voice sources on a per-block destination: the latest note-on */
     fresh(0, 0);
@@ -626,6 +821,7 @@ static int demos(const char *dir)
 
 int main(int argc, char **argv)
 {
+    test_engine_control_contract();
     test_off();
     test_math();
     test_midi();

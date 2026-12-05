@@ -685,6 +685,77 @@ int main(void)
         bad += check("FUN4 with a SAMPLE PERC track: DRUM's kit, the same", ok);
 #undef PERC_OK
     }
+    {   /* Both pack and import defend runtime selectors, including forged valid-checksum records. */
+        static project_t a;
+        static project_store_t st;
+        uint32_t k, sum;
+        memset(&a, 0, sizeof a);
+        a.magic = PROJ_MAGIC; a.size = sizeof a; a.parts = NPART; a.phys = PROJ_PHYS;
+        chain_defaults(&a.chain);
+        for (t = 0; t < NTRK; t++) {
+            a.t[t].engine = 0u; /* ANALOG is engine-table index 0 */
+            for (k = 0; k < P_COUNT; k++) a.t[t].p[k] = param_desc_of(0u, k)->def;
+            memcpy(a.fm6[t], FM6_INIT, FM6_PACKED);
+            for (k = 0; k < NSTEP; k++) a.t[t].step[k].time = ST_REST;
+        }
+        a.sum = proj_sum(&a);
+        ok = proj_pack(&st, &a) && proj_import(&q, &st, sizeof st);
+        bad += check("valid current project selectors accepted", ok);
+        a.sel = NTRK;
+        bad += check("pack refuses selected track out of range", !proj_pack(&st, &a));
+        a.sel = 0; a.parts = NPART + 1u;
+        bad += check("pack refuses invalid part count", !proj_pack(&st, &a));
+        a.parts = NPART; a.phys = PROJ_PHYS + 1u;
+        bad += check("pack refuses unknown PHYS schema", !proj_pack(&st, &a));
+        a.phys = PROJ_PHYS; a.t[2].engine = NENGINES;
+        bad += check("pack refuses unknown engine", !proj_pack(&st, &a));
+        a.t[2].engine = 0u; /* ANALOG is engine-table index 0 */
+        ok = proj_pack(&st, &a);
+        st.raw[62] = NTRK; sum = proj_hash(st.raw, PROJ_STORE_SIZE - 4u);
+        memcpy(st.raw + PROJ_STORE_SIZE - 4u, &sum, 4);
+        ok &= !proj_import(&q, &st, sizeof st);
+        bad += check("import refuses forged checksum-valid selected track", ok);
+        ok = proj_pack(&st, &a);
+        st.raw[63] = NPART + 1u; sum = proj_hash(st.raw, PROJ_STORE_SIZE - 4u);
+        memcpy(st.raw + PROJ_STORE_SIZE - 4u, &sum, 4);
+        ok &= !proj_import(&q, &st, sizeof st);
+        bad += check("import refuses forged checksum-valid part count", ok);
+        ok = proj_pack(&st, &a);
+        st.raw[64] = PROJ_PHYS + 1u; sum = proj_hash(st.raw, PROJ_STORE_SIZE - 4u);
+        memcpy(st.raw + PROJ_STORE_SIZE - 4u, &sum, 4);
+        ok &= !proj_import(&q, &st, sizeof st);
+        bad += check("import refuses forged checksum-valid PHYS schema", ok);
+        ok = proj_pack(&st, &a);
+        st.raw[68u + 2u * (P_COUNT + 2u + NSTEP * 9u) + P_COUNT] = NENGINES; sum = proj_hash(st.raw, PROJ_STORE_SIZE - 4u);
+        memcpy(st.raw + PROJ_STORE_SIZE - 4u, &sum, 4);
+        ok &= !proj_import(&q, &st, sizeof st);
+        bad += check("import refuses forged checksum-valid engine", ok);
+
+        /* The same runtime-selector defenses apply to the older FUN4 schema,
+         * after conversion and before a project can reach the live tracks. */
+        {
+            project_v4_t legacy;
+            to_v4(&legacy, &a);
+            ok = proj_import(&q, &legacy, sizeof legacy);
+            bad += check("valid FUN4 selectors accepted", ok);
+            to_v4(&legacy, &a);
+            legacy.sel = NTRK;
+            legacy.sum = proj_hash(&legacy, sizeof legacy - 4u);
+            bad += check("FUN4 refuses invalid selected track", !proj_import(&q, &legacy, sizeof legacy));
+            to_v4(&legacy, &a);
+            legacy.parts = NPART + 1u;
+            legacy.sum = proj_hash(&legacy, sizeof legacy - 4u);
+            bad += check("FUN4 refuses invalid part count", !proj_import(&q, &legacy, sizeof legacy));
+            to_v4(&legacy, &a);
+            legacy.phys = PROJ_PHYS + 1u;
+            legacy.sum = proj_hash(&legacy, sizeof legacy - 4u);
+            bad += check("FUN4 refuses unknown PHYS schema", !proj_import(&q, &legacy, sizeof legacy));
+            to_v4(&legacy, &a);
+            legacy.t[2].engine = NENGINES;
+            legacy.sum = proj_hash(&legacy, sizeof legacy - 4u);
+            bad += check("FUN4 refuses unknown engine", !proj_import(&q, &legacy, sizeof legacy));
+        }
+    }
     printf("%s\n", bad ? "PROJECT FORMAT TEST FAILED" : "project format test passed");
     return bad != 0;
 }

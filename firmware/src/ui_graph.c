@@ -140,7 +140,7 @@ static void pr_follow(const track_t *t)
         }
     }
     if (hi < 0)
-        lo = hi = last_note;
+        lo = hi = seq_last_note(t);
     if (hi - lo <= PR_ROWS - 1)                     /* all fit: centred, then kept while they fit */
         tgt = !snap && !proll.moving && lo >= cur && hi <= cur + PR_ROWS - 1 ? cur : (lo + hi + 1) / 2 - PR_ROWS / 2;
     else {                                            /* too wide: the cursor's (lowest) note in the middle */
@@ -571,12 +571,12 @@ static uint32_t sample_wave_zone(const track_t *t)
     if (si < SMP_NSETS) {
         const smp_set_t *set = &SMP_SETS[si];
         for (i = 0; i < set->nz; i++)
-            if (last_note >= SMP_ZONES[set->z0 + i].lo && last_note <= SMP_ZONES[set->z0 + i].hi) zi = set->z0 + i;
+            if (seq_last_note(t) >= SMP_ZONES[set->z0 + i].lo && seq_last_note(t) <= SMP_ZONES[set->z0 + i].hi) zi = set->z0 + i;
         if (zi == 0xFFFFu && set->nz) zi = set->z0;
     } else {
         uint32_t k = si - SMP_NSETS;
         for (i = 0; i < usr_nz[k]; i++)
-            if (last_note >= usr_zone[k][i].lo && last_note <= usr_zone[k][i].hi) zi = 0x8000u | k << 5 | i;
+            if (seq_last_note(t) >= usr_zone[k][i].lo && seq_last_note(t) <= usr_zone[k][i].hi) zi = 0x8000u | k << 5 | i;
         if (zi == 0xFFFFu && usr_nz[k]) zi = 0x8000u | k << 5;
     }
     return zi;
@@ -584,7 +584,7 @@ static uint32_t sample_wave_zone(const track_t *t)
 
 static void sample_wave_tick(const track_t *t)
 {
-    uint32_t zi = sample_wave_zone(t), key = zi + ((uint32_t)last_note << 16), i;
+    uint32_t zi = sample_wave_zone(t), key = zi + ((uint32_t)seq_last_note(t) << 16), i;
     if (key != sample_wave.key || sample_wave.gen != smp_user_gen || !sample_wave.zone) {
         sample_wave.key = key; sample_wave.gen = smp_user_gen;
         sample_wave.zone = zi == 0xFFFFu ? 0 : smp_zone(zi);
@@ -1155,7 +1155,7 @@ static void page_title(char *ti)
             if (i == ui.page)
                 k = n;
         }
-    str_cpy(ti, pt ? pt : grid_on() && !detail_on() ? "GRID" : pg->title, 12);
+    str_cpy(ti, pt ? pt : step_grid_on() && !detail_on() ? "GRID" : pg->title, 12);
     if (n > 1) {
         str_cpy(ti + str_len(ti), " ", 4);
         fmt_int(ti + str_len(ti), (int32_t)k);

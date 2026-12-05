@@ -193,7 +193,9 @@ static void gr_build(gr_part_t *P, const track_t *t)
     pred = P->ipred[e];
     idx = P->iidx[e];
     pos = (k - 1u) << GR_SEG_LOG2;
-    for (i = 0; i < GR_SEG; i++)
+    /* The final index segment is often partial. Never decode past the zone's last
+     * ADPCM nibble: user slots can end at the very end of their flash allocation. */
+    for (i = 0; i < GR_SEG && pos + i < z->n; i++)
         gr_dec(z, pos + i, &pred, &idx);
     P->ipred[e + 1u] = (int16_t)pred;
     P->iidx[e + 1u] = (uint8_t)idx;
@@ -427,7 +429,7 @@ static void grain_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
     lp = 4000 + ((clamp((p[P_E7] << 8) + m->cutoff, 0, 127 << 8) * 28767) >> 15);
     for (i = 0; i < n; i++) {
         y += mulq15(clamp(acc[i], -65535, 65535) - y, lp);
-        out[i] += voice_amp(y, m, i) << 1;
+        out[i] += voice_amp(y, m, i) * 2;
     }
     v->s[2] = y;
 }

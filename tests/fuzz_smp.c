@@ -7,11 +7,58 @@
 #include "editor_test.c"                                /* hostsim, the stubs, RAM flash, reset() */
 static uint32_t rs = 0x6A09E667u;
 static uint32_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; return rs; }
+
+/* Deterministic ASan regression: a user sample ends one byte before the end of the
+ * final flash slot and its sample count leaves a partial 256-sample GRAIN index
+ * segment. Building that last entry must not decode beyond the slot. */
+static int grain_partial_tail_guard(void)
+{
+    smp_user_hdr_t *h;
+    smp_zone_t *z;
+    gr_part_t *P;
+    uint32_t i;
+    reset();
+    memset(host_samples[2], 0x5A, sizeof host_samples[2]);
+    h = (smp_user_hdr_t *)host_samples[2];
+    h->magic = SMP_USER_MAGIC;
+    h->version = 1;
+    h->nz = 1;
+    h->data_len = SMP_USER_SIZE - SMP_USER_DATA;
+    z = &h->zone[0];
+    z->off = 1u;
+    z->n = 2u * (h->data_len - 1u);
+    z->ls = 0;
+    z->le = z->n - 1u;
+    z->rate = 1u << 16;
+    z->root16 = 60 * 16;
+    z->pred = 0;
+    z->idx = 0;
+    z->lo = 0;
+    z->hi = 127;
+    z->looped = 0;
+    smp_user_scan(2);
+    if (usr_nz[2] != 1u)
+        return 0;
+    set_engine_of(&trk[0], 8u);                       /* GRAIN */
+    trk[0].engine = trk[0].eng_req;
+    trk[0].p[P_E0] = (int16_t)(SMP_NSETS + 2u);
+    trk_note_on(&trk[0], 60u, 100u);
+    for (i = 0; i < 640u; i++)
+        grain_block(&trk[0]);
+    P = gr_of(&trk[0]);
+    if (!P->zcnt[0] || P->zdone[0] != P->zcnt[0])
+        return 0;
+    reset();
+    memset(eng_mem, 0, sizeof eng_mem);
+    memset(eng_mem_owner, 0, sizeof eng_mem_owner);
+    return 1;
+}
 int main(int argc, char **argv)
 {
     static int32_t o[CTL * 2 + 16];
     uint32_t iters = argc > 1 ? (uint32_t)atoi(argv[1]) : 20000u, i, j, k, valid = 0;
     if (argc > 2) rs = (uint32_t)atoi(argv[2]) | 1u;
+    if (!grain_partial_tail_guard()) { fprintf(stderr, "fuzz_smp: GRAIN partial-tail setup failed\n"); return 1; }
     reset();
     for (i = 0; i < iters; i++) {
         k = rnd() % SMP_USER_SLOTS;

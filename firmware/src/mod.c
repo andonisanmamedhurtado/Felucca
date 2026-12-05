@@ -76,6 +76,15 @@ static uint32_t mod_param(uint32_t d)
     return MD_ENGINE(d) ? P_E0 + d - MD_E1 : ID[d];
 }
 
+/* Modulation runs on the engine that is actually sounding (t->engine); use its mode-aware descriptor too.
+ * track_desc() intentionally follows eng_req for the UI while an engine switch is fading. */
+static const param_desc_t *mod_engine_desc(const track_t *t, uint32_t id)
+{
+    const engine_t *e = ENGINES[eng_idx(t->engine)];
+    const param_desc_t *d = e->desc ? e->desc(t, id - P_E0) : 0;
+    return d ? d : &e->edit[id - P_E0];
+}
+
 typedef struct {                 /* a part's, while mix_part renders it (one per part: two cores render at once, fx.c mix_block) */
     uint8_t on;                  /* a slot is active: track_render calls mod_voice */
     uint8_t amp;                 /* an AMP slot: the voice gain applies */
@@ -199,7 +208,7 @@ static inline __attribute__((always_inline)) void mod_slot(track_t *t, modw_t *m
     }
     {                                                   /* per block: AMT 64 = the whole range */
         uint32_t id = mod_param(d);
-        const param_desc_t *pd = id >= P_E0 ? &ENGINES[t->engine]->edit[id - P_E0] : &TP[id];
+        const param_desc_t *pd = id >= P_E0 ? mod_engine_desc(t, id) : &TP[id];
         int32_t x = mod_tsrc(t, s, lfo);
         for (j = 0; j < mw->nk && mw->kid[j] != id; j++)
             ;
@@ -242,7 +251,7 @@ static __attribute__((noinline)) int mod_begin(track_t *t)
         mod_slot(t, mw, off, lfo, MS_AT, (uint32_t)p[P_ATDST], p[P_ATAMT]);
     for (j = 0; j < mw->nk; j++) {
         uint32_t id = mw->kid[j];
-        const param_desc_t *pd = id >= P_E0 ? &ENGINES[t->engine]->edit[id - P_E0] : &TP[id];
+        const param_desc_t *pd = id >= P_E0 ? mod_engine_desc(t, id) : &TP[id];
         t->p[id] = (int16_t)clamp(mw->keep[j] + off[j], pd->min, pd->max);
     }
     return 1;

@@ -5,7 +5,11 @@
 #include <assert.h>
 #define __attribute__(x)
 #define NENGINES 9u
+#define NTRK 4u
 #define UP_SLOTS 32u
+/* settings_persist.c is tested without the audio engine; provide its EQ storage. */
+int8_t ash_eq_track[NTRK][4];
+int8_t ash_eq_master[4];
 #define ENGI_SAMPLE 4u                           /* (core.h: SAMPLE, DRUM, the retired PERC set) */
 #define ENGI_DRUM 10u
 #define SMP_SET_PERC 4u
@@ -72,11 +76,11 @@ int main(void)
     assert(p.favorites.factory[8][0] == 1 && p.favorites.filter == 1);
     assert(p.panel.enc[0] == 3); /* saving one feature preserves the other */
     p = original; p.magic = 0x50455233u;
-    assert(settings_import(&p, sizeof p - sizeof p.favorites) == 2);
+    assert(settings_import(&p, sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master) == 2);
     assert(p.bold == 1 && !p.favorites.user && !p.favorites.filter);
     settings_export(&p); assert(p.bold == 1); /* favorites-only preserves PER3 font */
     p = original; p.magic = 0x50455232u;
-    assert(settings_import(&p, sizeof p - sizeof p.favorites - sizeof p.bold) == 2);
+    assert(settings_import(&p, sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master - sizeof p.bold) == 2);
     assert(!p.bold && !p.favorites.user && settings.zoom && panel.enc[0] == 3);
     p = original; p.magic = 0x50455231u;
     memcpy((uint8_t *)&p + 8, &PANEL_DEFAULT, sizeof(panel_t));
@@ -148,7 +152,7 @@ int main(void)
         persist_t q;
         uint32_t b;
         p = original; p.magic = 0x50455233u;            /* PER3 (no favorites): 0 */
-        assert(settings_import(&p, sizeof p - sizeof p.favorites) == 2 && favorites.factory[15][28] == 0u);
+        assert(settings_import(&p, sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master) == 2 && favorites.factory[15][28] == 0u);
         for (b = 0; b < 256u; b++) {
             uint32_t f, want = b;
             for (f = 0; f < 3u; f++)
@@ -164,7 +168,7 @@ int main(void)
          * older record = ON; set = OFF, kept as saved with the other flags */
         persist_t q;
         p = original; p.magic = 0x50455233u;
-        assert(settings_import(&p, sizeof p - sizeof p.favorites) == 2 && !(favorites.factory[15][30] & 128u));
+        assert(settings_import(&p, sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master) == 2 && !(favorites.factory[15][30] & 128u));
         p = original; p.favorites.factory[15][30] = 128u | 64u | 1u;
         assert(settings_import(&p, sizeof p) == 1 && favorites.factory[15][30] == (128u | 64u | 1u));
         q = p; settings_export(&q); assert(q.favorites.factory[15][30] == (128u | 64u | 1u));
@@ -176,7 +180,7 @@ int main(void)
         persist_t q;
         uint32_t i;
         p = original; p.magic = 0x50455233u;
-        assert(settings_import(&p, sizeof p - sizeof p.favorites) == 2);
+        assert(settings_import(&p, sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master) == 2);
         for (i = 14; i < 24u; i++) assert(favorites.factory[15][i] == 0u);
         p = original;
         for (i = 14; i < 24u; i++) p.favorites.factory[15][i] = (uint8_t)(i * 37u + 5u);
@@ -194,7 +198,7 @@ int main(void)
         persist_t q;
         uint32_t i;
         p = original; p.magic = 0x50455233u;
-        assert(settings_import(&p, sizeof p - sizeof p.favorites) == 2);
+        assert(settings_import(&p, sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master) == 2);
         for (i = 0; i < 32u; i++) assert(favorites.factory[14][i] == 0u);
         p = original;
         for (i = 0; i < 32u; i++) p.favorites.factory[14][i] = (uint8_t)(i * 29u + 3u);
@@ -208,6 +212,44 @@ int main(void)
         p = original; assert(settings_import(&p, sizeof p) == 1);
     }
 #endif
+    {   /* ASH SYNTH LAB: PER5 EQ round-trip, gain bounds, and PER4 migration without losing favorites. */
+        uint32_t t, k;
+        p = original;
+        for (t = 0; t < NTRK; t++)
+            for (k = 0; k < 4u; k++)
+                p.eq_track[t][k] = (int8_t)((int)t * 8 - (int)k * 9);
+        p.eq_master[0] = -20; p.eq_master[1] = -12; p.eq_master[2] = 12; p.eq_master[3] = 20;
+        assert(settings_import(&p, sizeof p) == 1);
+        assert(ash_eq_track[0][0] == 0 && ash_eq_track[0][3] == -12);
+        assert(ash_eq_track[1][0] == 8 && ash_eq_track[2][0] == 12 && ash_eq_track[3][0] == 12);
+        assert(ash_eq_master[0] == -12 && ash_eq_master[1] == -12 &&
+               ash_eq_master[2] == 12 && ash_eq_master[3] == 12);
+        ash_eq_track[2][1] = -7; ash_eq_master[2] = 5;
+        settings_export(&p);
+        assert(p.eq_track[2][1] == -7 && p.eq_master[2] == 5);
+        assert(settings_import(&p, sizeof p) == 1 && ash_eq_track[2][1] == -7 && ash_eq_master[2] == 5);
+
+        p = original; p.magic = 0x50455234u;
+        assert(settings_import(&p, (int)(sizeof p - sizeof p.eq_track - sizeof p.eq_master)) == 2);
+        for (t = 0; t < NTRK; t++)
+            for (k = 0; k < 4u; k++) assert(ash_eq_track[t][k] == 0);
+        for (k = 0; k < 4u; k++) assert(ash_eq_master[k] == 0);
+#ifdef FELUCCA_FAVORITES
+        assert(favorites.factory[8][0] == 1 && favorites.user == original.favorites.user &&
+               favorites.filter == original.favorites.filter);
+#endif
+    }
+    {   /* ASH SYNTH LAB: 0xFF is the ENGINE browser scope; other unknown category bytes still normalize to ALL. */
+        persist_t q;
+        p = original;
+        p.favorites.factory[15][11] = 0xFFu;
+        assert(settings_import(&p, sizeof p) == 1 && favorites.factory[15][11] == 0xFFu);
+        settings_export(&q);
+        assert(q.favorites.factory[15][11] == 0xFFu);
+        p = original;
+        p.favorites.factory[15][11] = 9u;
+        assert(settings_import(&p, sizeof p) == 1 && favorites.factory[15][11] == 0u);
+    }
     assert(settings_import(&p, 3) == 0 && settings_import(&p, -1) == 0);
     assert(settings_import(&p, sizeof p - 1) == 0);
     puts("Settings: PER1/PER2/PER3 migration, palette ids, calibration, HOLD, LEDS, CLICK / COUNT-IN, the FX key map, MIDI LEARN's map and independent feature preservation passed.");

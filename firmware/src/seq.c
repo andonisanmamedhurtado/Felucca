@@ -47,9 +47,28 @@ static uint8_t held_key[NTRK][16];
 static int8_t held_dt[NTRK][16];
 static volatile uint8_t kb_asleep;       /* MENU > SCREEN OFF (ui.c): the screen dark or waking, a key pressed now only
                                           * wakes it (silent, no layer, its release nothing) */
-static uint8_t last_note = 60;
+static uint8_t last_note[NTRK] = {60u, 60u, 60u, 60u};
+/* ASH SYNTH LAB: each track remembers its own most recently played LIVE note. */
+uint8_t seq_last_note(const track_t *t) { return last_note[(uint32_t)(t - trk) % NTRK]; }
+void seq_set_last_note(const track_t *t, uint8_t note) { last_note[(uint32_t)(t - trk) % NTRK] = note; }
 static volatile uint8_t transport_req;   /* 1 start, 2 stop, 3 restart (from the UI) */
 static volatile uint8_t step_record_mask; /* transient per-track STEP REC; never live-write at the playhead */
+/* Recording arms are performance state, not project data: never carry them into a newly loaded song. */
+void seq_record_modes_reset(void)
+{
+    uint32_t i;
+    step_record_mask = 0;
+    song.rec = 0;
+    /* These buffers belong to the armed recording gesture, not to the song.
+     * Keep the reset self-contained even when called without seq_stop(). */
+    for (i = 0; i < NTRK; i++) {
+        trk[i].rh_n = 0;
+        trk[i].rskip_n = 0;
+        trk[i].rh_ties = 0;
+    }
+}
+
+int seq_step_recording(void) { return step_record_mask != 0u; }
 static volatile uint8_t panic_req;       /* bit per track: release every sounding note (preset / engine change) */
 static volatile uint8_t clock_lost;      /* 1.8: an external clock (G_CLOCK 1 USB, 2 TRS) stopped coming: the play
                                           * stopped (the UI says so) */
@@ -527,14 +546,29 @@ static __attribute__((noinline)) int32_t rec_nudge(int32_t off, uint32_t period)
  * notes of one step only). */
 static void rec_note(track_t *t, uint32_t note, uint32_t vel)
 {
-    uint32_t len = t->p[P_SLEN] > 0 ? (uint32_t)t->p[P_SLEN] : 1u, idx = t->seq_idx % len, k;
-    uint32_t period = div_samples((uint32_t)t->p[P_SDIV]), cur = step_samples(t, period, t->seq_idx);
+    uint32_t len = t->p[P_SLEN] > 0 ? (uint32_t)t->p[P_SLEN] : 1u, idx, k;
+    uint32_t period, cur;
+    /* MIDI and panel notes are seven-bit values; reject malformed callers before
+     * they reach the drum map or a step's byte-sized note array. */
+    if (note > 127u)
+        return;
+    if (vel > 127u)
+        vel = 127u;
+    if (len > NSTEP)
+        len = NSTEP;
+    idx = t->seq_idx % len;
+    period = div_samples((uint32_t)t->p[P_SDIV]);
+    cur = step_samples(t, period, t->seq_idx);
     uint32_t next = t->seq_pos > cur / 2u, sounds;
     int32_t off = rec_nudge(t->seq_pos >= cur ? 0 : next ? -(int32_t)(cur - t->seq_pos) : (int32_t)t->seq_pos, period);
     step_t *s;
     if (next)
         idx = (idx + 1u) % len;
     s = &t->step[idx];
+    /* A malformed project/import must not turn a live overdub into an
+     * out-of-bounds scan or write. Both note and drum steps have four slots. */
+    if (s->n > 4u)
+        s->n = 4u;
     /* the step's notes play later in this pass (it is the next one, not played early yet, or the one playing whose
      * nudge has not come yet): what sounds now must not play again there (rskip) */
     sounds = next ? t->nd_fired != idx + 1u : t->nd_late != ND_NONE;
@@ -616,8 +650,12 @@ static void rec_hold(track_t *t, uint32_t idx, uint32_t len)
 {
     step_t *s;
     uint32_t k;
-    if (!t->rh_n)
+    if (len > NSTEP)
+        len = NSTEP;
+    if (!len || idx >= len || idx >= NSTEP || !t->rh_n)
         return;
+    if (t->rh_n > 4u)
+        t->rh_n = 4u;
     if (!(((song.rec & ~step_record_mask) >> trk_index(t)) & 1u) || t->rh_ties + 1u >= len) {
         t->rh_n = 0;                                /* disarmed, or the whole pattern is this note */
         return;
@@ -641,12 +679,21 @@ static void rec_hold(track_t *t, uint32_t idx, uint32_t len)
 static void rec_release(track_t *t, uint32_t note)
 {
     uint32_t i, k = 0;
+    if (t->rh_n > 4u)
+        t->rh_n = 4u;
+    /* rh_last is transient recording state, not project data. Still validate
+     * it before the early-release rollback indexes the pattern step array. */
+    if (t->rh_last >= NSTEP) {
+        t->rh_n = t->rh_ties = 0;
+        return;
+    }
     for (i = 0; i < t->rh_n; i++)
         if (t->rh_note[i] != note)
             t->rh_note[k++] = t->rh_note[i];
     if (k == t->rh_n || (t->rh_n = (uint8_t)k))
         return;                                     /* not one of them, or others still held */
     if (t->rh_ties && t->seq_idx == t->rh_last &&
+        t->rh_last < NSTEP &&
         t->seq_pos < step_samples(t, div_samples((uint32_t)t->p[P_SDIV]), t->seq_idx) / 2u)
         t->step[t->rh_last] = t->rh_bak;            /* released early in it: not held into this step */
 }
@@ -671,7 +718,7 @@ static __attribute__((noinline)) void cin_keep(track_t *t, uint32_t note, uint32
 
 static void input_on(track_t *t, uint32_t note, uint32_t vel)
 {
-    last_note = (uint8_t)note;
+    last_note[trk_index(t)] = (uint8_t)note;
     if (cin_left)
         cin_keep(t, note, vel);
     if (rec_on(t) && !t->p[P_AMODE])               /* (ARP on: arp_tick records its notes) */
@@ -773,7 +820,7 @@ static void key_on(uint32_t k, track_t *t)
     }
     in_key = 0;
     kb_chn[k] = (uint8_t)n;
-    last_note = kb_note[k];                         /* (step entry, the SAMPLE zone: the key's note) */
+    last_note[trk_index(t)] = kb_note[k];                         /* (step entry, the SAMPLE zone: the key's note) */
 }
 
 /* key k is up: the notes it started end, but those another key still holds */
@@ -826,7 +873,7 @@ static void keyboard_block(void)
     }
     lay = (fm1_in.buttons & kb_mask) || kb_lock;  /* (#83: kb_lock, a layer locked open with no button held) */
     fx = (fm1_in.buttons & perf_mask) || (kb_lock & 2u);
-    mute = song.grid == 2u ? ~0u : song.grid == 3u ? SONG_KEYS : 0u;   /* the keys that never sound here */
+    mute = song.grid == 2u || song.grid == 4u ? ~0u : song.grid == 3u ? SONG_KEYS : 0u;   /* NAME / melodic step grid / SONG */
     for (k = 0; k < 27u; k++) {
         if (!((ch >> k) & 1u))
             continue;
@@ -905,6 +952,7 @@ static void seq_start(void)
         t->seq_pos = 0x7FFFFFFF;                   /* step 0 fires on the first block */
         t->rskip_n = 0;
         t->rh_n = 0;
+        t->rh_ties = 0;
         t->rat_left = 0;
         t->nd_late = t->nd_early = ND_NONE;
         t->nd_fired = 0;
@@ -943,6 +991,8 @@ static void seq_stop(void)
     for (i = 0; i < NTRK; i++) {
         seq_release(&trk[i]);
         trk[i].rh_n = 0;                           /* a recorded note held over the stop: as far as it got */
+        trk[i].rh_ties = 0;
+        trk[i].rskip_n = 0;                          /* don't carry same-step retrigger suppression into the next start */
         trk[i].rat_left = 0;
         trk[i].nd_late = trk[i].nd_early = ND_NONE;   /* (a nudged step not played yet: not after the stop) */
         trk[i].nd_fired = 0;
@@ -1404,10 +1454,23 @@ static void events_block(uint32_t n)
         }
         transport_req = 0;
     }
-    if (midi_route != (uint8_t)song.g[G_ROUTE]) {     /* ROUT changed: a block lets go of the other channels */
+    if (midi_route != (uint8_t)song.g[G_ROUTE]) {     /* ROUT changed: release excluded channels; SEL keeps note ownership */
         midi_route = (uint8_t)song.g[G_ROUTE];
         if (midi_route != ROUTE_SEL)
             midi_route_block();
+        else {
+            /* In SEL every channel now addresses the selected part. Keep held
+             * notes and pedal ownership so their eventual note-offs still land,
+             * but discard bend and expression latched on the former parts. */
+            for (i = 0; i < 16u; i++) {
+                midi_ch[i].bend = 0;
+                midi_ch[i].wheel = 0;
+            }
+            for (i = 0; i < NTRK; i++) {
+                midi_bend_q8[i] = midi_bend_target[i] = 0;
+                mod_midi(&trk[i], 0xB0u, 121u, 0u);
+            }
+        }
     }
     pr = panic_req;
     panic_req = 0;
@@ -1419,6 +1482,7 @@ static void events_block(uint32_t n)
         memset(mchord, 0, sizeof mchord);
         midi_hint = 0;
         for (i = 0; i < NTRK; i++) {
+            mod_midi(&trk[i], 0xB0u, 121u, 0u);  /* discard latched CC1 / CC11 / aftertouch too */
             trk[i].rh_n = trk[i].rskip_n = 0;
             trk[i].seq_n = trk[i].seq_hold = trk[i].slide_glide = trk[i].rat_left = 0;
         }

@@ -596,7 +596,7 @@ static void slice_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
         }
         y = v->s[2] + (((v->s[3] - v->s[2]) * (int32_t)(frac >> 1)) >> 15);
         v->s[7] += mulq15(y - v->s[7], lp);             /* TONE */
-        out[i] += voice_amp(v->s[7], m, i) << 1;
+        out[i] += voice_amp(v->s[7], m, i) * 2;
         if (v->s[6] == 2)
             break;
     }

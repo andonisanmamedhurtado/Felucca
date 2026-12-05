@@ -737,6 +737,7 @@ static int chk_sample_end(char *msg, uint32_t n)
     static const uint32_t FRAC[4] = {0, 16384, 32768, 65535};
     static const int32_t PITCH[5] = {0, 96, 192, 384, 576};
     const smp_zone_t saved = usr_zone[0][0];
+    const uint8_t saved_nz = usr_nz[0];
     track_t *t = &trk[0];
     voice_t *v = &t->v[0];
     uint32_t a, b, c, bad = 0, cases = 0;
@@ -745,6 +746,7 @@ static int chk_sample_end(char *msg, uint32_t n)
     t->p[P_E1] = t->p[P_E2] = t->p[P_E3] = t->p[P_E6] = 0;
     t->p[P_E4] = 127;
     usr_zone[0][0] = (smp_zone_t){.n = 1, .rate = 65536, .root16 = 960};
+    usr_nz[0] = 1;                                      /* the test's synthetic user slot has one valid zone */
     for (a = 0; a < NELEM(SAMPLE); a++)
         for (b = 0; b < NELEM(FRAC); b++)
             for (c = 0; c < NELEM(PITCH); c++) {
@@ -765,6 +767,7 @@ static int chk_sample_end(char *msg, uint32_t n)
                 cases++;
             }
     usr_zone[0][0] = saved;
+    usr_nz[0] = saved_nz;
     memset(v, 0, sizeof *v);
     snprintf(msg, n, "%u one-shot ends, both polarities and full scale, 1x..8x rate: terminal interpolation bounded",
              cases);
@@ -998,7 +1001,7 @@ static void slug(char *d, const char *s, size_t n)
 }
 
 /* ------------------------------------------------------------- main --- */
-#define MAXJ 512
+#define MAXJ 1024
 static job_t J[MAXJ];
 static uint32_t nj;
 static job_t *add(uint32_t kind, const char *name)

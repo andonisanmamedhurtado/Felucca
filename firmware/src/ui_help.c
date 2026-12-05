@@ -72,6 +72,8 @@ static const char *help_page(void)
     const char *t;
     if (ui.home)
         return home_levels() ? H_LEVELS : H_HOME;
+    if (melodic_grid_on())
+        return "WHITE STEPS: LAST NOTE";
     if (grid_on() && !detail_on())
         return H_GRID;
     t = cur_page()->title;

@@ -353,23 +353,63 @@ class Builder:
         L.append(f"#define SMP_NSETS {max(1, len(sets))}")
         named = sets or [("NONE", 0, 0)]
         perc = PERC_SLOT if len(named) > PERC_SLOT else len(named)
-        L.append(f"#define SMP_NPRESETS {perc}")
-        if len(named) > PERC_SLOT:
-            L.append(f"#define SMP_PERC_SLOT {PERC_SLOT}   /* once PERC (the GM kit): an alias, its sounds load as DRUM */")
-        L.append("/* the initializers from SMP_NPRESETS on (the retired PERC's alias) are outside factory browsing */")
+        has_perc_alias = len(named) > PERC_SLOT
+        browsable_base = perc + (1 if has_perc_alias else 0)
+        L.append(f"#define SMP_NPRESETS {browsable_base + 19}")
+        if has_perc_alias:
+            L.append(f"#define SMP_PERC_SLOT {PERC_SLOT}   /* legacy PERC index: loads as DRUM */")
+        L.append("/* Legacy sample indices stay fixed; ASH presets follow the retired PERC alias. */")
         L.append("static const preset_t SMP_PRESET_TABLE[] = {")
-        for i, (name, _, _) in enumerate(named):
+
+        def append_factory_preset(i, name):
             k = self.kinds.get(name, "wave")
             a, d, s_, r = ENV[k]
             loop = 0 if k == "kit" else 1
             pat = ", PAT(12)" if k == "kit" else ""     # a kit: engines.c PATTERNS[11] BEAT
             si = self.alias.get(i, i)                   # an alias: the original's preset (hidden by its name)
             L.append(f'    {{"{name}", {{{si}, 0, 0, {loop}, 127, 0, 0, 0}}, {{{a}, {d}, {s_}, {r}}}, 0, 0{pat}}},')
+
+        # Keep every old index, including SAMPLE 4 / PERC, before the new ASH bank.
+        for i, (name, _, _) in enumerate(named[:perc]):
+            append_factory_preset(i, name)
+        if has_perc_alias:
+            append_factory_preset(PERC_SLOT, named[PERC_SLOT][0])
+        # ASH SYNTH LAB profiles: original sample sets, with alternate tuning / tone.
+        ash = [
+            ("ASH PIANO", 0, 0, 0, 1, 118, 0),
+            ("DARK PIANO", 0, -12, 2, 1, 92, 24),
+            ("PIANO DUST", 0, 7, 5, 1, 72, 38),
+            ("FLUTE AIR", 2, 0, 0, 1, 120, 0),
+            ("DARK FLUTE", 2, -7, 1, 1, 88, 18),
+            ("SAX STAB", 3, -12, 0, 0, 112, 22),
+            ("SAX GRAIN", 3, 5, 4, 1, 78, 42),
+            ("TRIBE HIT", 0, -5, 7, 0, 96, 56),
+            ("SUB PIANO", 0, -12, 8, 1, 62, 52),
+            ("FLUTE RITUAL", 2, -5, 2, 1, 84, 20),
+            ("SUB SAX", 3, -12, 9, 1, 58, 48),
+            ("RITUAL SAX", 3, -5, 5, 0, 82, 64),
+            ("SUB CHANT", 2, -12, 7, 1, 54, 56),
+            ("SUB PIANO EDGE", 0, -19, 10, 1, 46, 72),
+            ("PIANO GLASS", 0, 12, 3, 1, 104, 18),
+            ("FLUTE DUST", 2, -17, 8, 1, 68, 84),
+            ("FLUTE CUT", 2, 9, 6, 0, 48, 96),
+            ("SAX IRON", 3, -18, 11, 0, 42, 88),
+            ("SAX SHADOW", 3, 11, 3, 1, 66, 76),
+        ]
+        for name, si, tune, bits, loop, cut, drv in ash:
+            if si < len(named):
+                L.append(f'    {{"{name}", {{{si}, {tune}, {bits}, {loop}, {cut}, 0, {drv}, 0}}, {{0, 70, 100, 45}}, 0, 0}},')
+            else:
+                L.append(f'    {{"{name}", {{0, {tune}, {bits}, {loop}, {cut}, 0, {drv}, 0}}, {{0, 70, 100, 45}}, 0, 0}},')
+        # Any additional original sets (if introduced later) remain after ASH.
+        start_extra = PERC_SLOT + 1 if has_perc_alias else perc
+        for i, (name, _, _) in enumerate(named[start_extra:], start=start_extra):
+            append_factory_preset(i, name)
         L.append("};")
         orig = [self.alias.get(i, i) for i in range(len(named))]
         L.append("/* SET i plays SMP_SET_ORIG[i]: != i for a retired set kept as an alias (its preset i too) */")
         L.append("static const uint8_t SMP_SET_ORIG[] = {" + ", ".join(map(str, orig)) + "};")
-        L.append(f"#define SMP_NALIAS {sum(1 for i, o in enumerate(orig) if o != i and i < perc)}   /* among the presets */")
+        L.append(f"#define SMP_NALIAS {sum(1 for i, o in enumerate(orig) if o != i and i < browsable_base)}   /* browsable legacy aliases */")
         names = ", ".join(f'"{n}"' for n, _, _ in named)
         L.append("#define SMP_SET_NAMES_INIT " + names)
         L.append("static const char *const SMP_SET_NAMES[] = {" + names + "};")

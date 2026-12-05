@@ -2,10 +2,16 @@ name: Build FM-1 firmware
 
 on:
   push:
-    branches: [main]
+    branches: [main, ash-synth-lab/next-batch]
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      update_golden:
+        description: "Generate candidate golden hashes for new renders; review before committing"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -82,10 +88,29 @@ jobs:
         env:
           JIELI_TOOLCHAIN: ${{ github.workspace }}/../.jieli/toolchain
           AC79_SDK: ${{ runner.temp }}/fw-AC79_AIoT_SDK
+          VERBOSE: "1"
+          GOLDEN_UPDATE: ${{ inputs.update_golden && '1' || '0' }}
         run: |
           export JIELI_TOOLCHAIN="$HOME/.jieli/toolchain"
           export AC79_SDK="$HOME/fw-AC79_AIoT_SDK"
           sh tests/run_tests.sh
+
+      - name: Publish target disassembly for budget audit
+        if: ${{ always() && hashFiles('build/felucca.dis') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Felucca-target-disassembly
+          path: build/felucca.dis
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Publish golden candidate for review
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.update_golden }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Felucca-golden-candidate
+          path: tests/golden.txt
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Publish installable firmware
         uses: actions/upload-artifact@v4

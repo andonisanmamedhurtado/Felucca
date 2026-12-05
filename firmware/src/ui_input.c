@@ -2,6 +2,10 @@
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
 /* Felucca UI input: LEDs, knobs and buttons, SEQ step entry, panel setup. */
 #include "ui_name.c"                                    /* NAME: naming user presets and projects */
+
+/* ASH SYNTH LAB: forward declarations for the melodic step grid helpers. */
+static void page_go(int32_t d);
+static void step_toggle(const track_t *t, step_t *st, const uint8_t *ch, uint32_t n);
 /* ----------------------------------------------------------- LEDs --- */
 /* The LED picture is built off-line and copied one byte per column: clearing
  * and relighting would let the 10 kHz scan catch the dark gap and flicker. */
@@ -215,6 +219,87 @@ static uint32_t grid_glow(void)
     return m;
 }
 
+/* ASH SYNTH LAB: melodic grid LEDs show the selected LIVE note on each step. */
+static uint32_t melodic_grid_leds(void)
+{
+    const track_t *t = TSEL;
+    uint32_t k, m = 0, len = (uint32_t)t->p[P_SLEN], note = seq_last_note(TSEL);
+    uint32_t ph = song.playing && t->seq_idx < len && t->seq_idx / 16u == ui.bank ? t->seq_idx % 16u : 0xFFu;
+    for (k = 0; k < 27u; k++) {
+        uint32_t p = key_place(k), on = 0;
+        if (!key_black(k)) {
+            uint32_t i = ui.bank * 16u + p, j;
+            if (i < len)
+                for (j = 0; j < seq_steps(t)[i].n && j < 4u; j++)
+                    if (seq_steps(t)[i].note[j] == note) { on = 1u; break; }
+            on |= (uint32_t)(p == ph);
+        } else {
+            on = (p == GK_PGDN || p == GK_PGUP) && len > 16u;
+        }
+        m |= on << k;
+    }
+    return m;
+}
+static uint32_t melodic_grid_glow(void)
+{
+    uint32_t k, m = 0, len = (uint32_t)TSEL->p[P_SLEN];
+    for (k = 0; k < 27u; k++) {
+        uint32_t p = key_place(k);
+        m |= (uint32_t)(!key_black(k) ? ui.bank * 16u + p < len :
+                        ((p == GK_PGDN || p == GK_PGUP) && len > 16u)) << k;
+    }
+    return m;
+}
+/* White keys toggle the last LIVE note at one of 16 steps. Page navigation
+ * has priority over step edits: pressing a page key and a white key together
+ * must never edit a step on the newly selected page by accident. */
+static void melodic_grid_keys(uint32_t pressed)
+{
+    uint32_t k, len = (uint32_t)TSEL->p[P_SLEN], note = seq_last_note(TSEL);
+    uint32_t page_dn = 0, page_up = 0;
+    if (len > NSTEP)
+        len = NSTEP;
+    if (!len || note > 127u)
+        return;
+    for (k = 0; k < 27u; k++) {
+        uint32_t p = key_place(k);
+        if (!key_black(k) || !((pressed >> k) & 1u))
+            continue;
+        page_dn |= p == GK_PGDN;
+        page_up |= p == GK_PGUP;
+    }
+    if (page_dn || page_up) {
+        if (page_dn != page_up)
+            page_go(page_up ? 1 : -1);
+        return;
+    }
+    if (chain_busy()) {
+        if (pressed)
+            ui_message("STOP TO EDIT");
+        return;
+    }
+    for (k = 0; k < 27u; k++) {
+        uint32_t p = key_place(k), i;
+        uint8_t ch[1];
+        step_t next;
+        uint32_t guard;
+        if (!((pressed >> k) & 1u) || key_black(k))
+            continue;
+        i = ui.bank * 16u + p;
+        if (i >= len || i >= NSTEP)
+            continue;
+        ch[0] = (uint8_t)note;
+        memcpy(&next, &seq_steps(TSEL)[i], sizeof next);
+        step_undo_take(TSEL, 0x2000u | (note & 0x7Fu));
+        step_toggle(TSEL, &next, ch, 1u);
+        guard = motion_guard();
+        memcpy(&seq_steps(TSEL)[i], &next, sizeof next);
+        motion_unguard(guard);
+        motion_undo_done(TSEL);
+        cursor_set((int32_t)i);
+    }
+}
+
 /* an ARP playing on any part flashes the ARP button on the beat, the bar's first beat longer: 1 lit, 0 dark,
  * 2 no ARP playing */
 static uint32_t arp_led(void)
@@ -302,7 +387,7 @@ static uint32_t step_leds(void)
  * dark; 0: the keys held and the notes playing, over the idle glow */
 static int keys_own(void)
 {
-    return (name_on() && !ui.menu) || ui.layer || grid_on()
+    return (name_on() && !ui.menu) || ui.layer || step_grid_on()
 #if FELUCCA_SLICE
            || (!ui.menu && !name_on() && slice_page_on())
 #endif
@@ -374,6 +459,7 @@ static uint32_t key_leds(uint32_t *br)                 /* (*br: a layer's keys t
     if (br)
         *br = 0;
     c = name_on() && !ui.menu ? name_leds() : ui.layer ? layer_leds(br) : grid_on() ? grid_leds() :
+                 melodic_grid_on() ? melodic_grid_leds() :
                  (fm1_in.notes & ~kb_layer) | play_leds() | step_leds() | (song_keys_on() ? song_leds() : 0u);
 #if FELUCCA_SLICE
     if (!ui.layer && !ui.menu && !name_on() && slice_page_on())
@@ -430,8 +516,9 @@ static void ui_leds(void)
     led_put(nb, panel.btn[B_OCTUP], (int)(k & OCT_BREATH));
     led_put(nb, panel.btn[B_OCTDN], (k & OCT_BREATH_DN) != 0u);
     c = key_leds(&br);
-    g = !keys_map ? 0u : grid_on() && !ui.layer && !name_on() ? grid_glow() : 0u;   /* (key_leds: the grid's map) */
-    beat = g ? grid_beats() & ~c : 0u;                  /* (the grid's empty beat starts: brighter than the glow) */
+    g = !keys_map ? 0u : grid_on() && !ui.layer && !name_on() ? grid_glow() :
+        melodic_grid_on() && !ui.layer && !name_on() ? melodic_grid_glow() : 0u;
+    beat = grid_on() ? grid_beats() & ~c : 0u;                  /* (the grid's empty beat starts: brighter than the glow) */
     sc = keys_map ? 0u : scale_leds(&sr);               /* SCALE LEDS: the scale's keys glow, the root's brighter */
     for (k = 0; k < 27u; k++) {
         uint32_t in = (sc >> k) & 1u, rt = (sr >> k) & 1u, idle = !((c >> k) & 1u);
@@ -606,6 +693,7 @@ static int rec_tap(void)                                /* 1: the arming changed
     step_record_mask &= (uint8_t)~bit;
     song.rec ^= bit;
     TSEL->rh_n = TSEL->rskip_n = 0;
+    TSEL->rh_ties = 0;
     ui.entry_open = 0;
     motion_unguard(f);
     ui.force = 1;                                     /* also refresh the status on MENU / ABOUT */
@@ -634,16 +722,24 @@ static int live_rec_sel(void)
 static void step_rec_toggle(void)
 {
     uint32_t bit = 1u << song.sel, f;
+    uint8_t was_step = (step_record_mask & bit) != 0u;
     track_t *t = TSEL;
     if (!roll_on()) { ui_message("OPEN SEQ STEP"); return; }
     if (chain_busy()) { ui_message("STOP SONG FIRST"); return; }
+    if (seq_counting()) { ui_message("WAIT FOR COUNT-IN"); return; }
     if (fm1_in.notes || t->nheld) { ui_message("RELEASE KEYS"); return; }
     f = motion_guard();
     step_record_mask ^= (uint8_t)bit;
     song.rec |= (uint8_t)bit;
     t->rh_n = t->rskip_n = 0;
+    t->rh_ties = 0;
     ui.entry_open = 0;
     motion_unguard(f);
+    /* Leaving cursor-entry mode while stopped means LIVE REC must actually
+     * start recording; use the normal transport request so count-in/clock
+     * handling remains centralized in seq.c. */
+    if (was_step && !(song.playing || seq_counting()) && !chain_busy())
+        transport_req = 1u;
     ui.force = 1;
     ui_message(step_record_mask & bit ? "STEP REC" : "LIVE REC");
 }
@@ -669,15 +765,27 @@ static void cursor_move(int32_t c)
     if ((ui_prefs2 & (PREF_PREVIEW >> 16)) && !song.playing && !seq_counting() && transport_req != 1u && !chain_busy() &&
         !ui.home && song.seq_mode && cur_page()->graph == GR_ROLL)
         aud_req = (uint16_t)((uint32_t)ui.cursor << 8 | (song.sel + 1u));
+    else
+        aud_req = 0;                                  /* cancel a queued preview when transport starts / the view changes */
 }
 
 /* the grid's page down (-1) / up (+1): the cursor to the same place on it (at most the last step) */
 static void page_go(int32_t d)
 {
-    uint32_t len = (uint32_t)TSEL->p[P_SLEN], pages = (len + 15u) / 16u, b;
+    uint32_t len = TSEL->p[P_SLEN] > 0 ? (uint32_t)TSEL->p[P_SLEN] : 1u;
+    uint32_t pages, b;
+    int32_t next;
+    if (len > NSTEP)
+        len = NSTEP;
+    pages = (len + 15u) / 16u;
     if (pages < 2u)
         return;
-    b = (ui.bank + pages + (uint32_t)d) % pages;
+    if (ui.bank >= pages)
+        ui.bank = (uint8_t)(pages - 1u);
+    /* Do not cast a negative direction to uint32_t before modulo: for a
+     * three-page pattern, 2^32 is not divisible by the page count. */
+    next = ((int32_t)ui.bank + (d < 0 ? -1 : 1) + (int32_t)pages) % (int32_t)pages;
+    b = (uint32_t)next;
     cursor_move((int32_t)(b * 16u + ui.cursor % 16u < len ? b * 16u + ui.cursor % 16u : len - 1u));
 }
 
@@ -759,7 +867,7 @@ static uint64_t lock_held(void)
     if (ui.home || ui.menu || ui.confirm || ui.layer || name_on() || !song.seq_mode || cur_page()->graph != GR_ROLL ||
         !keys || detail_on())                           /* (DETAIL: its knobs are the step's own fields, sd_turn) */
         return 0;
-    if (!grid_on())                                     /* the roll: the step being entered */
+    if (!step_grid_on())                               /* the roll: the step being entered */
         return ui.entry_open && !live_rec_sel() && ui.cursor < len ? (uint64_t)1 << ui.cursor : 0u;
     for (k = 0; k < 27u; k++)
         if (((keys >> k) & 1u) && !key_black(k) && ui.bank * 16u + key_place(k) < len)
@@ -955,7 +1063,7 @@ static void step_edit(uint32_t slot, int32_t steps)
         break;
     case 1:                                               /* NOTE: transpose the step */
         if (!st->n) {
-            st->note[0] = last_note;
+            st->note[0] = seq_last_note(TSEL);
             st->n = 1;
             st->time = ST_NOTE;
             break;
@@ -963,7 +1071,7 @@ static void step_edit(uint32_t slot, int32_t steps)
         for (i = 0; i < st->n; i++)
             st->note[i] = (uint8_t)clamp(st->note[i] + steps, 1, 127);
         st->time = ST_NOTE;
-        last_note = st->note[0];
+        seq_set_last_note(TSEL, (uint8_t)st->note[0]);
         break;
     case 2:                                               /* TIME; a note's LEN (1.5: ui.c note_set_len) */
         if (step_on(st)) {
@@ -1040,7 +1148,7 @@ static void edit_param(uint32_t slot, int32_t steps)
             select_engine(eng_step(TSEL->eng_req, steps));
         } else if (slot == 2u) {
             preset_mark(steps > 0);
-        } else if (slot == 3u) {                          /* LIST: ALL FAV BASS .. OTHER (ui.c list_mode), no wrap */
+        } else if (slot == 3u) {                          /* LIST: ALL FAV BASS .. OTHER ENGINE (ui.c list_mode), no wrap */
             uint32_t m = (uint32_t)clamp((int32_t)list_mode() + steps, 0, (int32_t)LIST_N - 1);
             if (m != list_mode()) {
                 list_set(m);
@@ -1227,6 +1335,14 @@ static uint32_t oct_taps(uint32_t pressed, int here)
 static void step_toggle(const track_t *t, step_t *st, const uint8_t *ch, uint32_t n)
 {
     uint32_t i, j, k;
+    /* Bound both sides of the fixed four-note representation. A zero-note
+     * chord is a no-op and must not inspect ch[0]. */
+    if (!n)
+        return;
+    if (n > 4u)
+        n = 4u;
+    if (st->n > 4u)
+        st->n = 4u;
     if (st->time != ST_NOTE) {
         st->n = 0;
         st->time = ST_NOTE;
@@ -1269,8 +1385,17 @@ static void seq_entry(uint32_t pressed)
 {
     track_t *t = TSEL;
     uint32_t cursor = ui.cursor, f;
-    step_t next = t->step[cursor], *st = &next;     /* prepare off-line, publish one coherent step */
+    step_t next, *st = &next;
     uint32_t k, add = (ui_prefs2 & (PREF_CHORD_ADD >> 16)) != 0u, done = 0;
+    /* The cursor normally stays inside LEN (cursor_fix), but STEP REC can
+     * also be reached while pages, patterns or tracks are being reconciled.
+     * Never form a step pointer until both the project and hardware limits
+     * have been checked. */
+    if (cursor >= NSTEP || cursor >= (uint32_t)t->p[P_SLEN]) {
+        ui.entry_open = 0;
+        return;
+    }
+    memcpy(&next, &t->step[cursor], sizeof next);     /* prepare off-line, publish one coherent step */
     for (k = 0; k < 27u; k++) {
         uint8_t ch[CHORD_MAX];
         int32_t r;
@@ -1304,7 +1429,6 @@ static void seq_entry(uint32_t pressed)
                     st->note[st->n++] = ch[i];
             }
         }
-        last_note = (uint8_t)note;
         done = 1;
     }
     f = motion_guard();
@@ -1572,6 +1696,87 @@ static void ui_input(void)
     follow_poll();                                      /* (1.6, #242: SEQ's roll follows the play position) */
     if (scr_input(pressed, notes))                      /* MENU > SCREEN OFF: dark, or the wake gesture: swallowed */
         return;                                         /* (before the buttons' timers: no tap or hold after it) */
+    {
+        static uint32_t eq_hold_start;
+        static uint8_t eq_swallow_combo, eq_short_pending;
+        uint32_t octmask = (1u << panel.btn[B_OCTDN]) | (1u << panel.btn[B_OCTUP]);
+        uint8_t both = (fm1_in.buttons & octmask) == octmask;
+        if (eq_swallow_combo) {
+            if (!both) {
+                eq_swallow_combo = 0;
+                eq_hold_start = 0;
+                eq_short_pending = 0;
+                return;                                 /* swallow the release of the 1.5 s EQ gesture */
+            }
+            if (ui.eq_open) {                           /* still holding the gesture that opened EQ */
+                for (k = 0; k < 4u; k++) {
+                    int32_t d = panel_enc(EN_K1 + k);
+                    if (d) {
+                        int8_t *v = ui.eq_master ? &ash_eq_master[k] :
+                                    &ash_eq_track[ui.eq_track % NTRK][k];
+                        *v = (int8_t)clamp((int32_t)*v + d, -12, 12);
+                        ui.force = 1;
+                        settings_later();
+                    }
+                }
+            }
+            return;
+        }
+        if (!both && eq_short_pending) {
+            eq_short_pending = 0;
+            eq_hold_start = 0;
+            song.octave = 0;                            /* preserve the original short OCT- + OCT+ reset */
+            ui.force = 1;
+            return;
+        }
+        if (ui.eq_open) {
+            if (both) {
+                if (!eq_hold_start) eq_hold_start = fm1_ms | 1u;
+                else if ((uint32_t)(fm1_ms - eq_hold_start) >= 1500u) {
+                    ui.eq_open = 0;
+                    ui.force = 1;
+                    eq_swallow_combo = 1;
+                    eq_hold_start = 0;
+                }
+                return;
+            }
+            eq_hold_start = 0;
+            if (notes || (pressed & ~octmask)) {        /* a note or another control leaves EQ */
+                ui.eq_open = 0;
+                ui.force = 1;
+            } else {
+                for (k = 0; k < 4u; k++) {
+                    int32_t d = panel_enc(EN_K1 + k);
+                    if (d) {
+                        int8_t *v = ui.eq_master ? &ash_eq_master[k] :
+                                    &ash_eq_track[ui.eq_track % NTRK][k];
+                        *v = (int8_t)clamp((int32_t)*v + d, -12, 12);
+                        ui.force = 1;
+                        settings_later();
+                    }
+                }
+                return;
+            }
+        }
+        if (both && !ui.menu && !ui.confirm && !name_on() && !ui.layer && !ui.ly &&
+            !ui.ml.on && !act_cols() && !ui.uboot && !layer_set_open()) {
+            if (!eq_hold_start) {
+                eq_hold_start = fm1_ms | 1u;
+                eq_short_pending = 1u;
+                song.octave = 0;                        /* keep the original OCT pair's reset behaviour */
+            } else if ((uint32_t)(fm1_ms - eq_hold_start) >= 1500u) {
+                ui.eq_open = 1;
+                eq_short_pending = 0u;
+                ui.eq_master = ui.home || (!ui.home && cur_page()->fam == FAM_TRK);
+                ui.eq_track = song.sel;
+                ui.force = 1;
+                eq_swallow_combo = 1;
+                eq_hold_start = 0;
+            }
+            return;                                     /* OCT± combo is reserved while its hold is being measured */
+        }
+        eq_hold_start = 0;
+    }
     if (mom.n && !mom_down()) {                         /* MOMENTARY: LFO let go (or the menu, a layer ..): back */
         mom_restore();
         ui_message("BACK");
@@ -1814,13 +2019,48 @@ static void ui_input(void)
     } else if (ui.ml.on && oct) {                          /* MIDI LEARN: OCT- clears the picked CC, OCT+ done */
         ml_oct(oct);
     }
+    /* ENV + one of the eleven black keys selects an ASH engine. Repeating the
+     * same gesture on the selected engine returns to MASTER. */
+    if (notes && ((fm1_in.buttons >> panel.btn[B_ENV]) & 1u) && !ui.menu && !ui.confirm &&
+        !ui.layer && !name_on()) {
+        static const uint8_t ash_engine_key[11] = {0, 12, 2, 3, 4, 5, 6, 7, 8, 9, 11};
+        for (k = 0; k < 27u; k++)
+            if (key_black(k) && notes == (1u << k)) {
+                uint32_t p = key_place(k);
+                if (p < NELEM(ash_engine_key)) {
+                    uint32_t engine = ash_engine_key[p];
+                    notes &= ~(1u << k);
+                    ui.pg_down &= (uint16_t)~(1u << panel.btn[B_ENV]);
+                    if (!ui.home && TSEL->eng_req == engine) {
+                        go_home();
+                    } else {
+                        select_engine(engine);
+                        if (ui.home || cur_page()->fam != FAM_ENV)
+                            open_family(FAM_ENV);       /* enter ENV from HOME / another family; don't cycle ENV pages */
+                    }
+                }
+                break;
+            }
+    }
+    /* ACC is free on pitched STEP REC: use it to switch between the original
+     * cursor note-entry and ASH's 16-step grid. Only a solo press changes mode. */
+    if (notes && melodic_grid_allowed()) {
+        for (k = 0; k < 27u; k++)
+            if (key_black(k) && key_place(k) == GK_ACC && notes == (1u << k)) {
+                notes &= ~(1u << k);
+                melodic_grid_toggle();
+                break;
+            }
+    }
     song.grid = (uint8_t)keys_mode();                 /* (seq.c: the keys are the grid's) */
 #if FELUCCA_SLICE
     if (notes && slice_page_on())                       /* SLICES: a key picks the slice it plays */
         slice_keys_pick(notes);
 #endif
     lock_keys();                                        /* (a grid key on a hit let go: the hit goes) */
-    if (song.grid == 3u) {
+    if (song.grid == 4u) {
+        melodic_grid_keys(notes);
+    } else if (song.grid == 3u) {
         song_keys(notes);
     } else if (song.grid) {
         grid_keys(notes);

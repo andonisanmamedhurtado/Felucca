@@ -284,8 +284,8 @@ static void proj_trk_from_v2(proj_trk_t *d, const proj_trk_v2_t *s)
 static void proj_drums_to_part(project_t *q)
 {
     proj_trk_t *d = &q->t[NTRK - 1u];
-    if (q->parts == NPART)
-        return;
+    if (q->parts != 0u)
+        return;                                  /* only the historical zero means the retired GM drum part */
     d->engine = ENGI_DRUM;                      /* DRUM's first kit: independent of today's power-on drum sound */
     d->preset = PROJ_DEF_KEEP;
     d->p[P_LEVEL] = (int16_t)clamp(q->g[G_DRLVL], 0, 127);   /* the drum part's level and reverb send */
@@ -490,6 +490,9 @@ static int proj_import_any(project_t *q, const void *b, int n);
 static int proj_engines_ok(const project_t *q)
 {
     uint32_t t;
+    /* A valid checksum does not make runtime selectors safe. */
+    if (q->sel >= NTRK || (q->parts != 0u && q->parts != NPART) || q->phys > PROJ_PHYS)
+        return 0;
     for (t = 0; t < NTRK; t++)
         if (q->t[t].engine >= NENGINES)
             return 0;
@@ -623,7 +626,10 @@ static int proj_pack(project_store_t *out, const project_t *q)
     for (t = 0; t < NTRK; t++)
         for (i = 0; i < FM6_PACKED; i++)
             if (q->fm6[t][i] > 127u) return 0;
-    if (!chain_valid(&q->chain) || !motion_valid(&q->motion) || P_COUNT > 127u) return 0;
+    if (q->sel >= NTRK || (q->parts != 0u && q->parts != NPART) || q->phys > PROJ_PHYS ||
+        !chain_valid(&q->chain) || !motion_valid(&q->motion) || P_COUNT > 127u) return 0;
+    for (t = 0; t < NTRK; t++)
+        if (q->t[t].engine >= NENGINES) return 0;
     memset(out, 0, sizeof *out); memcpy(b, &magic, 4); memcpy(b + 4, &size, 4);
     memcpy(b + 8, q->g, sizeof q->g); b[62] = q->sel; b[63] = q->parts; b[64] = q->phys; b[66] = P_COUNT;
     for (t = 0; t < NTRK; t++) {
@@ -1069,6 +1075,7 @@ static int project_restore_runtime(const project_t *input)
     panic_req = (1u << NTRK) - 1u;
     fm1_irq_off();                                      /* the audio ISR must not see half a project */
     seq_stop();
+    seq_record_modes_reset();                 /* STEP / LIVE REC are transient, never inherited by a project */
     transport_req = 0;
     chain_config = p->chain;
     motion = p->motion;
@@ -1230,6 +1237,8 @@ static uint32_t chain_prepare(void)
     uint32_t i, k, j, used = 0;
     if (transport_busy())
         return 2;
+    if (seq_step_recording())
+        return 3;                         /* STEP REC edits the live pattern, not SONG's prepared copies */
     if (!chain_valid(&chain_config) || !chain_config.count)
         return 1;
     for (i = 0; i < chain_config.count; i++)            /* the slots the lanes play (not the silent ones) */
@@ -1238,7 +1247,7 @@ static uint32_t chain_prepare(void)
             if (s >= 4u || ((used >> s) & 1u))
                 continue;
             if (!project_used(s))
-                return 3u + s;
+                return 4u + s;
             used |= 1u << s;
         }
     chain.config = chain_config;

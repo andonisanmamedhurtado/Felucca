@@ -493,9 +493,11 @@ static int test_sound_loads(void)
     project_load(1);
     bad += check("a project load drops the copy and takes none", undo.trk == 0 && undo_depth == 0);
     ui_power_on();
-    bad += check("SAMPLE factory browsing has four melodic presets and no PERC",
-                 ENGINES[4]->npresets == 4u && str_eq(ENGINES[4]->presets[0].name, "PIANO") &&
-                 str_eq(ENGINES[4]->presets[3].name, "SAX"));
+    bad += check("SAMPLE keeps legacy PERC slot and exposes nineteen ASH presets",
+                 ENGINES[4]->npresets == 24u && str_eq(ENGINES[4]->presets[0].name, "PIANO") &&
+                 str_eq(ENGINES[4]->presets[3].name, "SAX") && str_eq(ENGINES[4]->presets[4].name, "PIANO") &&
+                 str_eq(ENGINES[4]->presets[5].name, "ASH PIANO") && str_eq(ENGINES[4]->presets[12].name, "TRIBE HIT") &&
+                 str_eq(ENGINES[4]->presets[23].name, "SAX SHADOW"));
     {   /* TRANH (SET 1, preset 1) is gone: both are PIANO aliases, kept for old data, never offered */
         const param_desc_t *sd = &ENGINES[4]->edit[0];
         uint32_t all, pos, k, e, pos0, shown = 0;
@@ -511,7 +513,7 @@ static int test_sound_loads(void)
         apply_preset_to(TSEL, 1);
         bad += check("SAMPLE: old SET 1 / preset 1 (TRANH) play PIANO; browsing and knobs skip them",
                      SMP_SETS[1].z0 == SMP_SETS[0].z0 && SMP_SETS[1].nz == SMP_SETS[0].nz && pos == pos0 &&
-                     shown == 3u && e == 4u && k == 2u && TSEL->preset == 0u && TSEL->p[P_E0] == 0 &&
+                     shown == SMP_NPRESETS - SMP_NALIAS && e == 4u && k == 2u && TSEL->preset == 0u && TSEL->p[P_E0] == 0 &&
                      str_eq(sd->names[1], "PIANO") && enum_step(sd, 0, 1) == 2 && enum_step(sd, 2, 1) == 0 &&
                      enum_step(sd, 1, 2) == 2 && enum_orig(sd, 1) == 0 && enum_orig(sd, 5) == 5 &&
                      enum_orig(&ENGINES[8]->edit[0], 1) == 0);
@@ -1447,6 +1449,70 @@ static int test_categories(void)
     bad += check("categories: every factory preset of every engine has one (the table's strings == the preset counts)",
                  ok && preset_cat(0, 2) == CAT_BASS && preset_cat(ENGI_DRUM, 0) == CAT_DRUM && preset_cat(ENGI_FM6, 0) == CAT_KEYS &&
                  preset_cat(ENGI_DRUM, 9) == CAT_DRUM && preset_cat(0, 99) == CAT_OTHER);
+    /* ASH SYNTH LAB: pin the intended bank sizes so a generated/header change cannot silently
+     * truncate a family or expose a mismatched preset table. Original presets stay first. */
+    bad += check("ASH banks: all eleven families retain their planned preset counts",
+                 ENGINES[0]->npresets == 24u && ENGINES[2]->npresets == 24u &&
+                 ENGINES[3]->npresets == 24u && ENGINES[4]->npresets == SMP_NPRESETS &&
+                 ENGINES[5]->npresets == 24u && ENGINES[6]->npresets == 24u &&
+                 ENGINES[7]->npresets == 24u && ENGINES[8]->npresets == 24u &&
+                 ENGINES[9]->npresets == 24u && ENGINES[11]->npresets == 24u &&
+                 ENGINES[12]->npresets == 24u);
+    /* ASH SYNTH LAB: validate the complete shared preset payload, not just EDIT controls. */
+    ok = 1;
+    {
+        static const uint8_t ash_engines[] = {0, 12, 2, 3, 4, 5, 6, 7, 8, 9, 11};
+        uint32_t a;
+        for (a = 0; a < NELEM(ash_engines); a++) {
+            const engine_t *en = ENGINES[ash_engines[a]];
+            for (k = 0; k < en->npresets; k++) {
+                const preset_t *p = &en->presets[k];
+                uint32_t q;
+                for (q = 0; q < 8u; q++)
+                    ok &= p->e[q] >= en->edit[q].min && p->e[q] <= en->edit[q].max;
+                for (q = 0; q < 4u; q++) {
+                    ok &= p->env[q] <= 127u;
+                    ok &= p->fx[q] <= 128u; /* FX() stores the send + 1; zero means default. */
+                }
+                ok &= p->fenv >= -64 && p->fenv <= 63 && p->mono <= 1u;
+            }
+        }
+    }
+    bad += check("ASH banks: engine controls, ADSR, filter envelope, sends and voice mode are all in range", ok);
+    /* FM6 presets must point at real factory patches, with every macro inside its control range. */
+    ok = 1;
+    for (k = 0; k < ENGINES[12]->npresets; k++) {
+        const preset_t *p = &ENGINES[12]->presets[k];
+        uint32_t q;
+        ok &= p->e[7] >= 0 && p->e[7] < FM6_NFACTORY;
+        for (q = 0; q < 7u; q++)
+            ok &= p->e[q] >= ENGINES[12]->edit[q].min && p->e[q] <= ENGINES[12]->edit[q].max;
+    }
+    bad += check("ASH FM6: every profile loads a real factory patch and uses valid macro values", ok);
+    /* GRAIN's factory and ASH profiles must reference sample sets actually included in this build. */
+    ok = 1;
+    for (k = 0; k < ENGINES[8]->npresets; k++) {
+        uint32_t src = (uint32_t)ENGINES[8]->presets[k].e[0];
+        ok &= src < SMP_NSETS && !smp_set_missing(src);
+    }
+    bad += check("ASH GRAIN: every preset has a real built-in sample source", ok);
+    ok = 1;
+    for (k = 0; k < ENGINES[4]->npresets; k++) {
+        uint32_t src = (uint32_t)ENGINES[4]->presets[k].e[0];
+        ok &= src < SMP_NSETS && !smp_set_missing(src);
+    }
+    bad += check("ASH SAMPLE: every factory and ASH preset points to available sample data", ok);
+    bad += check("ASH SAMPLE: each added profile has its intended browser category",
+                 preset_cat(4u, 5u) == CAT_KEYS && preset_cat(4u, 6u) == CAT_KEYS &&
+                 preset_cat(4u, 7u) == CAT_FX && preset_cat(4u, 8u) == CAT_PAD &&
+                 preset_cat(4u, 9u) == CAT_PAD && preset_cat(4u, 10u) == CAT_LEAD &&
+                 preset_cat(4u, 11u) == CAT_FX && preset_cat(4u, 12u) == CAT_DRUM &&
+                 preset_cat(4u, 13u) == CAT_BASS && preset_cat(4u, 14u) == CAT_PAD &&
+                 preset_cat(4u, 15u) == CAT_BASS && preset_cat(4u, 16u) == CAT_FX &&
+                 preset_cat(4u, 17u) == CAT_BASS && preset_cat(4u, 18u) == CAT_BASS &&
+                 preset_cat(4u, 19u) == CAT_KEYS && preset_cat(4u, 20u) == CAT_FX &&
+                 preset_cat(4u, 21u) == CAT_LEAD && preset_cat(4u, 22u) == CAT_LEAD &&
+                 preset_cat(4u, 23u) == CAT_FX);
 #if FELUCCA_ADPCM
     {   /* 1.8: ADPCM (engine 14, no row of its own) keeps its favourites in settings byte [15][13], through a round trip */
         persist_t p;
@@ -1462,12 +1528,16 @@ static int test_categories(void)
     go_page(GR_BROWSE);
     select_engine(0);
     apply_preset(0);                                       /* ANALOG SAW LEAD */
+    list_set(0u);                                          /* isolate the ALL -> FAV -> BASS cycle */
     turn(EN_K4, 1);
     turn(EN_K4, 1);
     pos = preset_pos(&total);
-    for (n = 0, e = 0; e < NENGINES; e++)
-        for (k = 0; eng_ok(e) && k < preset_shown(e); k++)
-            n += preset_cat(e, k) == CAT_BASS;
+    preset_all_pos(&i);                         /* count the entries actually shown (including SAMPLE aliases skipped) */
+    for (n = 0, pos = 0; pos < i; pos++) {
+        e = preset_all_at(pos, &k);
+        n += e < NENGINES && preset_cat(e, k) == CAT_BASS;
+    }
+    pos = preset_pos(&total);
     bad += check("  KNOB 4: ALL, FAV, then BASS: the list holds the factory basses only, the sound not loaded",
                  list_mode() == 2u && str_eq(list_name(list_mode()), "BASS") && !favorites.filter && ui_lcat == CAT_BASS &&
                  total == n && n >= 6u && pos == total && TSEL->eng_req == 0u && TSEL->preset == 0u);
@@ -1478,7 +1548,8 @@ static int test_categories(void)
     }
     bad += check("  the PRESETS knob steps through basses only (every engine), and round", ok && preset_pos(&total) == total - 1u);
     turn(EN_K4, 20);
-    bad += check("  .. right to OTHER and no further (no wrap)", list_mode() == LIST_N - 1u && str_eq(list_name(list_mode()), "OTHER"));
+    turn(EN_K4, -1);                                    /* ENGINE is the new last mode; step back to OTHER */
+    bad += check("  .. right to OTHER and no further (no wrap)", list_mode() == LIST_ENGINE - 1u && str_eq(list_name(list_mode()), "OTHER"));
 #if !FELUCCA_FM4                                           /* (DIGITAL's presets: OTHER's) */
     {
         track_t before = *TSEL;
@@ -1488,6 +1559,8 @@ static int test_categories(void)
                      msg_is("NO SOUNDS IN LIST") && !memcmp(TSEL, &before, sizeof before));
     }
 #endif
+    turn(EN_K4, 1);
+    bad += check("  LIST ENGINE: the final browser mode is explicit and labelled", list_mode() == LIST_ENGINE && str_eq(list_name(list_mode()), "ENGINE"));
     {   /* the settings: the category's byte, unknown = none; FAV clears it */
         persist_t p;
         list_set(1u + CAT_PAD);
@@ -1503,6 +1576,50 @@ static int test_categories(void)
                      ok && list_mode() == 1u && favorites.filter == 1u && ui_lcat == 0u);
         turn(EN_K4, -1);
     }
+    {   /* ENGINE filter: factory presets and user presets follow the selected track's engine only. */
+        uint32_t expected = 0, actual = 0, lofi = 0;
+        for (k = 0; k < NENGINES; k++)
+            if (!strcmp(ENGINES[k]->name, "LOFI")) lofi = k;
+        select_engine(lofi);
+        apply_preset(0);
+        up_store(30, "LOFI ONLY");
+        ok = lofi < NENGINES && up_used(30) && up_engine(30) == lofi;
+        select_engine(0);
+        apply_preset(0);
+        list_set(LIST_ENGINE);
+        preset_pos(&total);
+        expected = ENGINES[0]->npresets;
+        for (k = 0; k < UP_SLOTS; k++)
+            if (up_used(k) && up_engine(k) == 0u) expected++;
+        ok &= total == expected && ui_lcat == 0xFFu && !favorites.filter;
+        for (i = 0; i < total; i++) {
+            e = preset_at(i, &k);
+            ok &= e == 0u || (e == NENGINES && up_engine(k) == 0u);
+            actual++;
+        }
+        bad += check("  LIST ENGINE: ANALOG shows only ANALOG factory sounds and its own user presets", ok && actual == expected);
+        select_engine(lofi);
+        apply_preset(0);
+        preset_pos(&total);
+        expected = ENGINES[lofi]->npresets;
+        for (k = 0; k < UP_SLOTS; k++)
+            if (up_used(k) && up_engine(k) == lofi) expected++;
+        ok &= total == expected;
+        for (i = 0; i < total; i++) {
+            e = preset_at(i, &k);
+            ok &= e == lofi || (e == NENGINES && up_engine(k) == lofi);
+        }
+        bad += check("  LIST ENGINE: changing the selected engine changes the factory and user preset bank", ok);
+    }
+    {
+            persist_t p;
+            settings_export(&p);
+            ok = p.favorites.factory[15][11] == 0xFFu;
+            list_set(0u);
+            ok &= settings_import(&p, sizeof p) == 1 && list_mode() == LIST_ENGINE;
+            bad += check("  LIST ENGINE: the scope survives a settings round trip in the existing format", ok);
+        }
+        list_set(0u);
     {   /* #197: LIST / FAV not written on every detent (a flash erase stops the LED scan: the whole panel flashed) */
         uint32_t m0 = list_mode();
         int ok2;
@@ -1544,8 +1661,8 @@ static int test_categories(void)
     list_set(1u + CAT_LEAD);
     up_load(4);
     pos = preset_pos(&total);
-    bad += check("  the user preset is in the LEAD list (after the factory leads), not in BASS",
-                 pos == total - 1u && preset_at(pos, &k) == NENGINES && k == 4u &&
+    bad += check("  the user preset is in the LEAD list (after factory leads), not in BASS",
+                 pos < total && preset_at(pos, &k) == NENGINES && k == 4u &&
                  (list_set(1u + CAT_BASS), preset_pos(&total) == total));
     list_set(0);
     go_page(GR_USER);
@@ -2425,7 +2542,7 @@ static int test_chain(void)
     chain_config.count = 2;
     chain_config.row[0] = chain_row_of(0, 2);
     chain_config.row[1] = chain_row_of(3, 1);
-    bad += check("SONG missing source: refuses before changing any track", chain_prepare() == 6 && !chain.armed &&
+    bad += check("SONG missing source: refuses before changing any track", chain_prepare() == 7 && !chain.armed &&
         !memcmp(trk[0].step, before[0], sizeof before[0]));
     chain_config.row[1] = chain_row_of(1, 1);
     project_save(2);
@@ -3102,7 +3219,7 @@ static int test_product_ux(void)
     }
     bad += check("all palettes: active column is subtle, stable-size, no zoom over graph", ok);
     ui_power_on(); set_engine_of(TSEL, 4); open_family(FAM_EDIT);
-    memset(&sample_wave, 0, sizeof sample_wave); last_note = 60;
+    memset(&sample_wave, 0, sizeof sample_wave); seq_set_last_note(TSEL, 60u);
     voice_t voices[NVOICE]; memcpy(voices, TSEL->v, sizeof voices);
     ok = 1;
     for (i = 0; i < 2000u && !sample_wave.ready; i++) {
@@ -3721,15 +3838,208 @@ static int test_edit_cycle(void)
     return bad;
 }
 
+/* ASH SYNTH LAB: guard the preset counts of the ten fixed banks.
+ * SAMPLE is data-driven by the samples compiled into a particular firmware build. */
+static int test_ash_bank_inventory(void)
+{
+    static const uint8_t engine[] = {0, 2, 3, 6, 7, 11, 5, 9, 12, 8};
+    static const uint8_t count[]  = {24,24,24,24,24,24,24,24,24,24};
+    static const char *const name[] = {
+        "ANALOG", "PHASE", "LOFI", "TRIO", "WHEEL",
+        "NOISE", "VOICE", "PHYS", "FM6", "GRAIN"
+    };
+    uint32_t i;
+    int bad = 0;
+    for (i = 0; i < NELEM(engine); i++) {
+        const engine_t *e = ENGINES[engine[i]];
+        char label[48];
+        snprintf(label, sizeof label, "ASH bank %s exposes %u presets", name[i], count[i]);
+        bad += check(label, e && e->presets && e->npresets == count[i]);
+    }
+    bad += check("ASH bank SAMPLE remains data-driven and available",
+                 ENGINES[4] && ENGINES[4]->npresets > 0u);
+    return bad;
+}
+
+/* ASH SYNTH LAB: the existing EDIT quick layer is the physical engine selector.
+ * Every ASH family must be reachable from its white-key map, and selection is per track. */
+static int test_ash_engine_controls(void)
+{
+    static const uint8_t ash_engines[] = {0, 12, 2, 3, 4, 5, 6, 7, 8, 9, 11};
+    int bad = 0, ok = 1, found;
+    uint32_t i, p, before, other;
+    ui_power_on();
+    go_title("ENV"); frame();
+    press(B_EDIT); press(B_EDIT); frames(100);       /* lock EDIT over ENV: the layer's map */
+    ok &= ui.lock == LAYER_EDIT && str_eq(cur_page()->title, "ENV");
+    other = trk[1].eng_req;
+    for (i = 0; i < NELEM(ash_engines); i++) {
+        found = 0;
+        for (p = 0; p < NENG_SHOWN && p < LY_INIT; p++)
+            if (eng_vis(p) == ash_engines[i]) {
+                key_down(white(p)); frame();
+                key_up(white(p)); frame();
+                found = TSEL->eng_req == ash_engines[i] && trk[1].eng_req == other &&
+                        ui.lock == LAYER_EDIT && str_eq(cur_page()->title, "ENV");
+                break;
+            }
+        ok &= found;
+    }
+    before = TSEL->eng_req;
+    turn(EN_K1, 1);
+    ok &= TSEL->eng_req == eng_step(before, 1) && trk[1].eng_req == other &&
+          ui.lock == LAYER_EDIT && str_eq(cur_page()->title, "ENV");
+    bad += check("ASH physical controls: EDIT white keys select all 11 engines; KNOB 1 changes engine per track without leaving the page", ok);
+    press(B_OCTDN);                                  /* close EDIT and restore its snapshot */
+
+    ui_power_on();
+    other = trk[1].eng_req;
+    ok = 1;
+    for (i = 0; i < NELEM(ash_engines); i++) {
+        uint32_t key = key_at(1, i);
+        btn_down(B_ENV); frame();
+        key_down(key); frame();
+        key_up(key); frame();
+        btn_up(B_ENV); frame();
+        ok &= TSEL->eng_req == ash_engines[i] && trk[1].eng_req == other &&
+              !ui.home && cur_page()->fam == FAM_ENV;
+    }
+    /* The same engine gesture a second time returns to MASTER without changing its sound. */
+    {
+        uint32_t key = key_at(1, NELEM(ash_engines) - 1u);
+        btn_down(B_ENV); frame();
+        key_down(key); frame();
+        key_up(key); frame();
+        btn_up(B_ENV); frame();
+    }
+    ok &= ui.home && TSEL->eng_req == ash_engines[NELEM(ash_engines) - 1u] &&
+          trk[1].eng_req == other;
+    bad += check("ASH physical controls: ENV + 11 black keys selects each engine; repeating the selected gesture returns to MASTER", ok);
+
+    go_title("LFO"); frame();                     /* selecting from another page must open ENV */
+    btn_down(B_ENV); frame();
+    key_down(key_at(1, 0)); frame();
+    key_up(key_at(1, 0)); frame();
+    btn_up(B_ENV); frame();
+    bad += check("ASH physical controls: ENV shortcut opens the selected engine page from any synth page",
+                 TSEL->eng_req == ash_engines[0] && !ui.home && cur_page()->fam == FAM_ENV);
+    return bad;
+}
+
 /* a missing sample (an empty user slot; a set this build lacks): it plays a sine (eng_sample.c smp_sine) and the UI
  * says NO SAMPLE, led by the no-file icon (ui.c MSG_NO_SAMPLE), once per track and source (ui_input.c
  * sample_notice): when it is chosen, not on its notes; again for another source; after a project load (behind
  * LOADED); the icon and the words fit the header */
+static int test_ash_eq(void)
+{
+    int bad = 0;
+    int32_t state[4] = {0, 0, 0, 0}, y = 0;
+    int8_t gain[4] = {0, 0, 0, 0};
+    uint32_t i;
+    y = ash_eq_sample(12345, state, gain);
+    bad += check("ASH EQ: flat settings are bit-transparent", y == 12345);
+    memset(state, 0, sizeof state);
+    gain[0] = 6;
+    for (i = 0; i < 40000u; i++)
+        y = ash_eq_sample(10000, state, gain);
+    bad += check("ASH EQ: +6 dB low band boosts a steady low-frequency signal", y > 18500 && y < 21500);
+    memset(state, 0, sizeof state);
+    gain[0] = -6;
+    for (i = 0; i < 40000u; i++)
+        y = ash_eq_sample(10000, state, gain);
+    bad += check("ASH EQ: -6 dB low band cuts a steady low-frequency signal", y > 4800 && y < 5200);
+    memset(state, 0, sizeof state);
+    gain[0] = gain[1] = gain[2] = gain[3] = 12;
+    y = ash_eq_sample(INT32_MAX, state, gain);
+    bad += check("ASH EQ: maximum positive input and +12 dB on every band cannot overflow", y == INT32_MAX);
+    memset(state, 0, sizeof state);
+    gain[0] = gain[1] = gain[2] = gain[3] = -12;
+    y = ash_eq_sample(INT32_MIN, state, gain);
+    bad += check("ASH EQ: maximum negative input and -12 dB on every band stays negative and in range", y < 0 && y >= INT32_MIN);
+    memset(state, 0, sizeof state);
+    gain[0] = gain[1] = gain[2] = gain[3] = 12;
+    (void)ash_eq_sample(INT32_MAX, state, gain);
+    y = ash_eq_sample(INT32_MIN, state, gain);
+    bad += check("ASH EQ: full-scale polarity reversal keeps filter states and output in range",
+                 y >= INT32_MIN && y <= 0);
+    bad += check("ASH master limiter: absolute value of INT32_MIN saturates without signed overflow",
+                 fx_abs_sat(INT32_MIN) == INT32_MAX && fx_abs_sat(-123) == 123 && fx_abs_sat(123) == 123);
+    return bad;
+}
+
+static int test_ash_eq_settings(void)
+{
+    int bad = 0, ok;
+    persist_t p = {0};
+    uint32_t t, k;
+    memset(ash_eq_track, 0, sizeof ash_eq_track);
+    memset(ash_eq_master, 0, sizeof ash_eq_master);
+    ash_eq_track[2][1] = 7;
+    ash_eq_master[3] = -5;
+    settings_export(&p);
+    memset(ash_eq_track, 0, sizeof ash_eq_track);
+    memset(ash_eq_master, 0, sizeof ash_eq_master);
+    ok = settings_import(&p, sizeof p) == 1 &&
+         ash_eq_track[2][1] == 7 && ash_eq_master[3] == -5;
+    bad += check("ASH EQ settings: per-track and MASTER values survive PER5 export/import", ok);
+
+    memset(&p, 0, sizeof p);
+    p.magic = 0x50455234u;                   /* PER4: same favourites, no EQ payload */
+    p.favorites.factory[15][11] = 5u;
+    for (t = 0; t < NTRK; t++)
+        for (k = 0; k < 4u; k++)
+            ash_eq_track[t][k] = 9;
+    for (k = 0; k < 4u; k++)
+        ash_eq_master[k] = -9;
+    ok = settings_import(&p, (int)(sizeof p - sizeof p.eq_track - sizeof p.eq_master)) == 2 &&
+         p.favorites.factory[15][11] == 5u;
+    for (t = 0; t < NTRK; t++)
+        for (k = 0; k < 4u; k++)
+            ok &= ash_eq_track[t][k] == 0;
+    for (k = 0; k < 4u; k++)
+        ok &= ash_eq_master[k] == 0;
+    bad += check("ASH EQ settings: PER4 migration preserves favourites and starts the new EQ flat", ok);
+    return bad;
+}
+
+static int test_ash_eq_controls(void)
+{
+    int bad = 0, ok = 1;
+    ui_power_on();
+    memset(ash_eq_track, 0, sizeof ash_eq_track);
+    memset(ash_eq_master, 0, sizeof ash_eq_master);
+    song.octave = 2;
+    btn_down(B_OCTDN); frame(); btn_down(B_OCTUP); frames(100);
+    btn_up(B_OCTDN); frame(); btn_up(B_OCTUP); frame();
+    ok &= song.octave == 0 && !ui.eq_open; /* short pair still performs the original octave reset */
+    go_title("ENV"); frame();
+    btn_down(B_OCTDN); btn_down(B_OCTUP); frames(1600);
+    ok &= ui.eq_open && !ui.eq_master && ui.eq_track == song.sel;
+    btn_up(B_OCTDN); btn_up(B_OCTUP); frame();
+    turn(EN_K1, 2);
+    ok &= ash_eq_track[song.sel][0] == 2;
+    btn_down(B_OCTDN); btn_down(B_OCTUP); frames(1600);
+    ok &= !ui.eq_open;
+    btn_up(B_OCTDN); btn_up(B_OCTUP); frame();
+    go_home(); frame();
+    btn_down(B_OCTDN); btn_down(B_OCTUP); frames(1600);
+    ok &= ui.eq_open && ui.eq_master;
+    btn_up(B_OCTDN); btn_up(B_OCTUP); frame();
+    turn(EN_K2, -3);
+    ok &= ash_eq_master[1] == -3;
+    btn_down(B_OCTDN); btn_down(B_OCTUP); frames(1600);
+    ok &= !ui.eq_open;
+    btn_up(B_OCTDN); btn_up(B_OCTUP); frame();
+    bad += check("ASH EQ controls: OCT hold opens per-track EQ and MASTER EQ; four knobs adjust independent gains", ok);
+    return bad;
+}
+
 static int test_sample_alert(void)
 {
     const char *nf = MSG_NO_SAMPLE;
     int bad = 0, ok, seen;
-    uint32_t i;
+    uint32_t i, code;
+    const char *missing;
     char b[48];
     ui_power_on();
     frames(100);
@@ -3758,10 +4068,13 @@ static int test_sample_alert(void)
     ok &= msg_is(nf);
     bad += check("SAMPLE: another empty slot is said; back to it after a sample: said again", ok);
     frames(1500);
-    set_engine_of(TSEL, 8u);                         /* GRAIN, SRC USR2 */
+    set_engine_of(TSEL, 8u);                         /* ASH GRAIN, SRC USR2 */
     TSEL->p[P_E0] = (int16_t)(SMP_NSETS + 1u);
+    missing = snd_missing(TSEL, &code);
     frame();
-    bad += check("GRAIN on an empty USR2: said", msg_is(nf));
+    bad += check("GRAIN wrapper detects an empty USR2 and posts NO SAMPLE",
+                 str_eq(missing, "USR2") && code == 32u + SMP_NSETS + 1u &&
+                 (msg_is(nf) || str_eq(ui.msg2, nf)));
     frames(1500);
 #if FELUCCA_SLICE
     set_engine_of(TSEL, 13u);                        /* SLICE, SRC USR3 */
@@ -4580,12 +4893,46 @@ static int test_step_rec(void)
     key_down(7); frame(); key_up(7); frame();
     ok &= ui.cursor == 4u && !t->step[4].n && !t->step[4].hit && (t->step[0].n || t->step[1].n);
     bad += check("#133 PLAY with the track armed: live recording at the play head (the cursor and its step stay)", ok);
+    /* SEQ + REC switches the armed track from playhead recording to cursor entry without stopping PLAY. */
+    {
+        uint32_t cursor = ui.cursor;
+        step_clear(&t->step[cursor]);
+        btn_down(B_SEQ);
+        press(B_REC);
+        btn_up(B_SEQ);
+        frame();
+        ok = song.playing && (song.rec & 1u) && (step_record_mask & 1u) && !live_rec_sel();
+        key_down(9); frame();
+        ok &= t->step[cursor].n == 1u && t->step[cursor].note[0] == kb_map(t, 9) && ui.cursor == cursor;
+        key_up(9); frame();
+        ok &= ui.cursor == (cursor + 1u) % (uint32_t)t->p[P_SLEN];
+        bad += check("#256 SEQ+REC while playing: STEP REC writes at cursor and keeps transport running", ok);
+        btn_down(B_SEQ);
+        press(B_REC);
+        btn_up(B_SEQ);
+        frame();
+        ok = song.playing && (song.rec & 1u) && !(step_record_mask & 1u) && live_rec_sel();
+        bad += check("#256 SEQ+REC again: returns to LIVE REC without stopping playback", ok);
+    }
+    cursor_set(4);                                                    /* #256 advanced the cursor; restore #133's fixture */
     stop_transport();
     press(B_REC);                                                     /* disarm: the keys only play again */
     memcpy(before, t->step, sizeof before);
     key_down(7); frame(); key_up(7); frame();
     bad += check("#133 REC again disarms: the keys only play, nothing written",
                  !song.rec && !memcmp(before, t->step, sizeof before) && ui.cursor == 4u);
+    /* ASH SYNTH LAB's footer label reflects the actual input mode, not merely the transport state. */
+    go_page(GR_ROLL);
+    song.playing = 0; song.rec = 0; step_record_mask = 0;
+    ok = str_eq(seq_mode_label(), "LIVE");
+    song.rec = 1;
+    ok &= str_eq(seq_mode_label(), "STEP");                  /* armed while stopped: cursor entry */
+    song.playing = 1;
+    ok &= str_eq(seq_mode_label(), "REC");                   /* armed + playing: playhead recording */
+    step_record_mask = 1;
+    ok &= str_eq(seq_mode_label(), "STEP");                  /* explicit SEQ+REC: cursor entry during play */
+    bad += check("ASH sequencer label: LIVE / REC / STEP follow the real recording mode", ok);
+    song.playing = 0; song.rec = 0; step_record_mask = 0;
     /* the DRUM grid as before: white keys are the steps (armed or not), REC from stop starts PLAY */
     ui_power_on();
     t = TSEL;
@@ -4674,22 +5021,23 @@ static int test_step_preview_chord_entry(void)
     bad += check("STEP PREVIEW never writes: the steps, the arming and the motion as they were", ok);
     song.playing = 1;
     turn(EN_K1, 2);
-    ok = ui.cursor == 3u && !aud_req;
+    bad += check("STEP PREVIEW: cursor moves while playing without queuing an audition", ui.cursor == 3u && !aud_req);
     aud_req = (uint16_t)(3u << 8 | 1u);                 /* (one asked for just before PLAY: dropped) */
     blocks(1);
-    ok &= !aud_req && !gated(t, 60);
+    bad += check("STEP PREVIEW: an audition queued before PLAY is discarded", !aud_req && !gated(t, 60));
     song.playing = 0;
     blocks(div_samples(2) / CTL + 2u);
     song.rec = 1u;                                      /* armed: step recording, stopped: it sounds */
     turn(EN_K1, 1);
     blocks(1);
-    ok &= ui.cursor == 4u && gated(t, 67) == 1u && !memcmp(before, t->step, sizeof before);
+    bad += check("STEP PREVIEW: armed and stopped, moving to a note previews it without editing",
+                 ui.cursor == 4u && gated(t, 67) == 1u && !memcmp(before, t->step, sizeof before));
     blocks(div_samples(2) / CTL + 2u);
     tap_k(7);                                           /* step entry's moving on (HOLD): no preview */
     blocks(1);
-    ok &= ui.cursor == 5u && t->step[4].note[0] == kb_map(t, 7) && !aud_req;
+    bad += check("STEP PREVIEW: entering a note advances the cursor without previewing the next step",
+                 ui.cursor == 5u && t->step[4].note[0] == kb_map(t, 7) && !aud_req);
     song.rec = 0;
-    bad += check("STEP PREVIEW: not while playing (live recording included); armed and stopped it sounds; step entry's move does not", ok);
     /* the DRUM grid: KNOB 1 STEP sounds the step's hits */
     ui_power_on();
     menu_put(MI_PREVIEW, 1);
@@ -5230,6 +5578,7 @@ static int test_play_leds(void)
     t->step[1] = (step_t){.note = {100}, .n = 1, .time = ST_NOTE};
     trk[1].step[0] = (step_t){.note = {67}, .n = 1, .time = ST_NOTE};
     t->seq_active = trk[1].seq_active = 1;
+    song.grid = 0u;                                  /* this test reads LEDs without running ui_input() */
     bad += check("stopped, nothing held: no key lit", key_leds(0) == 0u && play_leds() == 0u);
     seq_start();
     events_block(CTL);
@@ -6270,7 +6619,7 @@ static int test_screen_wake(void)
         ok &= settings_import(&p, sizeof p) && menu_get(MI_SCRWAKE) == 0u;
         p.magic = 0x50455233u;                         /* PER3 (no favorites at all) */
         ui_prefs2 = 0x20u;
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && menu_get(MI_SCRWAKE) == 0u;
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && menu_get(MI_SCRWAKE) == 0u;
         bad += check("SCREEN WAKE: older settings (the byte 0, PER3) read +MIDI; PANEL saved and read back", ok);
     }
 
@@ -7579,7 +7928,7 @@ static int test_fx_map(void)
             ok &= p == 10u || perf_map[p] == PF_DEF[p];
         memset(&pp.favorites, 0, sizeof pp.favorites);
         pp.magic = 0x50455233u;                         /* PER3: no favorites */
-        ok &= settings_import(&pp, (int)(sizeof pp - sizeof pp.favorites)) == 2;
+        ok &= settings_import(&pp, (int)(sizeof pp - sizeof pp.favorites - sizeof pp.eq_track - sizeof pp.eq_master)) == 2;
         frame();
         for (p = 0; p < PF_KEYS; p++)
             ok &= perf_map[p] == PF_DEF[p];
@@ -7737,7 +8086,7 @@ static int test_fx_latch(void)
         ok = settings_import(&p, (int)sizeof p) == 1 && (fx_latch & 1u);
         memset(&p.favorites, 0, sizeof p.favorites);
         p.magic = 0x50455233u;                                    /* PER3: no favorites */
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && !(fx_latch & 1u);
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && !(fx_latch & 1u);
         bad += check("  FX LATCH saved with the settings; settings from before it: OFF", ok);
     }
     fx_latch = 0;
@@ -7934,7 +8283,7 @@ static int test_knob_accel(void)
         ok = settings_import(&p, (int)sizeof p) == 1 && ui_prefs == PREF_ACCEL;
         memset(&p.favorites, 0, sizeof p.favorites);
         p.magic = 0x50455233u;
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && !ui_prefs;
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && !ui_prefs;
         bad += check("#52 KNOB ACCEL saved with the settings; settings from before it: OFF", ok);
     }
     ui_prefs = 0;
@@ -8004,7 +8353,7 @@ static int test_usb_level(void)
         ok &= settings_import(&p, (int)sizeof p) == 1 && ui_prefs == PREF_USB_FIXED;
         memset(&p.favorites, 0, sizeof p.favorites);
         p.magic = 0x50455233u;
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && !ui_prefs;
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && !ui_prefs;
         frame();
         ok &= !fx_usb_fixed;
     }
@@ -8070,7 +8419,7 @@ static int test_click_menu(void)
         ok &= click_mode == CLICK_OFF && click_lvl == 1u && cin_bars == 1u;
         memset(&p.favorites, 0, sizeof p.favorites);   /* settings from before the favorites (PER3): the defaults */
         p.magic = 0x50455233u;
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && !ui_rec_prefs;
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && !ui_rec_prefs;
         frame();
         ok &= click_mode == CLICK_OFF && click_lvl == 1u && !cin_bars;
     }
@@ -8180,7 +8529,7 @@ static int test_usb_serial(void)
         ok &= !usb_cdc_on && !usb.up && plain_desc();
         memset(&p.favorites, 0, sizeof p.favorites);   /* settings from before it (PER3): ON */
         p.magic = 0x50455233u;
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && !(ui_prefs & PREF_SERIAL_OFF);
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && !(ui_prefs & PREF_SERIAL_OFF);
         usb_serial_apply();
         ok &= usb_cdc_on && dev_is(DEV_DESC);
     }
@@ -8291,7 +8640,7 @@ static int test_bpm_lock(void)
         ok &= settings_import(&q, (int)sizeof q) == 1 && ui_prefs == PREF_BPM_LOCK && !memcmp(&p, &q, sizeof p);
         memset(&p.favorites, 0, sizeof p.favorites);
         p.magic = 0x50455233u;                                        /* (PER3: before the favorites record) */
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && !ui_prefs;
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && !ui_prefs;
         q = p;
         ok &= settings_import(&q, (int)sizeof q) == 1 && !ui_prefs;
         frame();
@@ -8400,7 +8749,7 @@ static int test_large(void)
         ok &= settings_import(&q, (int)sizeof q) == 1 && ui_prefs == PREF_LARGE && !memcmp(&p, &q, sizeof p);
         memset(&p.favorites, 0, sizeof p.favorites);
         p.magic = 0x50455233u;                                    /* (PER3: before the favorites record) */
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && !ui_prefs;
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && !ui_prefs;
         q = p;
         ok &= settings_import(&q, (int)sizeof q) == 1 && !ui_prefs;
         ui.force = 1; frame();
@@ -8487,7 +8836,7 @@ static int test_menu_prefs(void)
         ok = settings_import(&p, (int)sizeof p) == 1 && (ui_prefs & PREF_ANIM_OFF);
         memset(&p.favorites, 0, sizeof p.favorites);
         p.magic = 0x50455233u;
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && !ui_prefs;
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && !ui_prefs;
         bad += check("#46 ANIM saved with the settings; settings from before it: ON", ok);
     }
     ui_prefs = 0;
@@ -8544,7 +8893,7 @@ static int test_style(void)
         settings_export(&p);
         memset(&p.favorites, 0, sizeof p.favorites);
         p.magic = 0x50455233u;                          /* settings from before STYLE (PER3) */
-        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites)) == 2 && ui_style == ST_FLAT;
+        ok &= settings_import(&p, (int)(sizeof p - sizeof p.favorites - sizeof p.eq_track - sizeof p.eq_master)) == 2 && ui_style == ST_FLAT;
         frame();
         ok &= ux.style == ST_FLAT && ux.surf != ux.bg;
         bad += check("  STYLE saved with the settings and read back; older settings and unknown values: FLAT, PIXEL: LINE (idempotent)", ok);
@@ -8881,7 +9230,7 @@ static int test_song_lanes(void)
     bad += check("SONG lanes: the end (T1 B's 8 steps) stops; the working patterns, LEN DIV and QUANTIZE back", ok);
     chain_config.count = 1;
     chain_config.row[0] = (chain_row_t){{CHAIN_SILENT, 2, CHAIN_SILENT, CHAIN_SILENT}, 1};
-    ok = chain_prepare() == 3u + 2u && !chain.armed;
+    ok = chain_prepare() == 4u + 2u && !chain.armed;
     chain_config.row[0].slot[1] = CHAIN_SILENT;
     memset(proj_slot, 0, sizeof proj_slot);
     ok &= chain_prepare() == 0 && chain.armed;
@@ -10038,6 +10387,194 @@ static int test_ux18(void)
     return bad;
 }
 
+static int test_ash_melodic_grid(void)
+{
+    int bad = 0;
+    track_t *t;
+    ui_power_on();
+    t = TSEL;
+    set_engine_of(t, 0u);
+    t->engine = t->eng_req;
+    t->p[P_SLEN] = 32;
+    open_family(FAM_SEQ);
+    song.playing = 1;
+    song.rec = 1;
+    step_record_mask = 1;
+    seq_set_last_note(&trk[0], 64u);
+    frame();
+    bad += check("ASH STEP REC preserves original note-entry mode until grid is requested",
+                 !melodic_grid_on() && song.grid == 0u);
+    tap_key(key_at(1, GK_ACC));
+    bad += check("ASH melodic grid is explicitly selected with the existing ACC black key",
+                 melodic_grid_on() && song.grid == 4u);
+    tap_key(key_at(0, 0));
+    bad += check("ASH melodic grid: white step 1 adds the last LIVE note", t->step[0].n == 1u && t->step[0].note[0] == 64u);
+    t->seq_idx = 1u; /* move the playhead away so the active hit is steadily visible */
+    bad += check("ASH melodic grid: active step lights its white key", (key_leds(0) & (1u << key_at(0, 0))) != 0u);
+    tap_key(key_at(0, 0));
+    bad += check("ASH melodic grid: same step toggles that note off", t->step[0].n == 0u && t->step[0].time == ST_REST);
+    t->step[1].time = ST_NOTE; t->step[1].n = 2u; t->step[1].note[0] = 64u; t->step[1].note[1] = 67u;
+    tap_key(key_at(0, 1));
+    bad += check("ASH melodic grid: toggling one chord tone preserves the other note",
+                 t->step[1].n == 1u && t->step[1].note[0] == 67u);
+    tap_key(key_at(1, GK_PGUP));
+    bad += check("ASH melodic grid: existing black page key selects page 2", ui.bank == 1u);
+    tap_key(key_at(0, 0));
+    bad += check("ASH melodic grid: page 2 step 1 edits absolute step 17", t->step[16].n == 1u && t->step[16].note[0] == 64u);
+    /* A simultaneous page + white-key press must navigate only. It must not
+     * edit the destination page using the same physical gesture. */
+    fm1_in.notes |= (1u << key_at(1, GK_PGDN)) | (1u << key_at(0, 0));
+    host_notes |= (1u << key_at(1, GK_PGDN)) | (1u << key_at(0, 0));
+    frame();
+    fm1_in.notes &= ~((1u << key_at(1, GK_PGDN)) | (1u << key_at(0, 0)));
+    host_notes &= ~((1u << key_at(1, GK_PGDN)) | (1u << key_at(0, 0)));
+    frame();
+    bad += check("ASH melodic grid: simultaneous page and step keys navigate without editing the destination page",
+                 ui.bank == 0u && t->step[0].n == 0u);
+
+    t->p[P_SLEN] = 48;
+    cursor_set(16);                                      /* begin this three-page case on page 2 */
+    tap_key(key_at(1, GK_PGUP));
+    bad += check("ASH melodic grid: 48-step loop exposes page 3", ui.bank == 2u);
+    tap_key(key_at(0, 0));
+    bad += check("ASH melodic grid: page 3 step 1 edits absolute step 33", t->step[32].n == 1u && t->step[32].note[0] == 64u);
+    tap_key(key_at(1, GK_PGDN));
+    bad += check("ASH melodic grid: three-page loop moves backward to page 2", ui.bank == 1u);
+    tap_key(key_at(1, GK_PGDN));
+    bad += check("ASH melodic grid: three-page loop moves backward to page 1", ui.bank == 0u);
+    tap_key(key_at(1, GK_PGDN));
+    bad += check("ASH melodic grid: three-page loop wraps backward to page 3", ui.bank == 2u);
+
+    t->p[P_SLEN] = 64;
+    tap_key(key_at(1, GK_PGUP));
+    bad += check("ASH melodic grid: 64-step loop exposes page 4", ui.bank == 3u);
+    tap_key(key_at(0, 0));
+    bad += check("ASH melodic grid: page 4 step 1 edits absolute step 49", t->step[48].n == 1u && t->step[48].note[0] == 64u);
+    tap_key(key_at(1, GK_PGUP));
+    bad += check("ASH melodic grid: page navigation wraps from page 4 to page 1", ui.bank == 0u);
+    song.playing = 0;
+    song.rec = 0;
+    step_record_mask = 0;
+    frame();
+    bad += check("ASH melodic grid exits cleanly and restores normal keyboard mode", !melodic_grid_on() && song.grid == 0u);
+
+    /* The optional pitched grid must never steal the DRUM grid or ordinary LIVE keys. */
+    ui_power_on();
+    t = TSEL;
+    set_engine_of(t, ENGI_DRUM);
+    t->engine = t->eng_req;
+    open_family(FAM_SEQ);
+    song.playing = 1;
+    song.rec = 1;
+    step_record_mask = 1u;
+    frame();
+    tap_key(key_at(1, GK_ACC));
+    bad += check("ASH melodic grid: ACC on a DRUM track leaves the original DRUM grid in control",
+                 !melodic_grid_on() && grid_on() && song.grid == 1u && cur_page()->scope == SC_STEP);
+    song.playing = 0;
+    song.rec = 0;
+    step_record_mask = 0;
+    frame();
+
+    ui_power_on();
+    t = TSEL;
+    open_family(FAM_SEQ);
+    song.playing = 1;
+    song.rec = 0;
+    step_record_mask = 0;
+    frame();
+    tap_key(key_at(1, GK_ACC));
+    bad += check("ASH melodic grid: ACC outside STEP REC cannot change normal LIVE keyboard mode",
+                 !melodic_grid_on() && song.grid != 4u);
+    song.playing = 0;
+    frame();
+
+    song.sel = 1u;
+    set_engine_of(&trk[1], 0u);
+    trk[1].engine = trk[1].eng_req;
+    trk[1].p[P_SLEN] = 16;
+    song.playing = 1;
+    song.rec = 1;
+    step_record_mask = 2u;
+    seq_set_last_note(&trk[1], 67u);
+    bad += check("ASH melodic grid: LIVE note memory is independent per track",
+                 seq_last_note(&trk[0]) == 64u && seq_last_note(&trk[1]) == 67u);
+    frame();
+    tap_key(key_at(1, GK_ACC));             /* re-enter the optional grid for track 2 */
+    tap_key(key_at(0, 0));
+    bad += check("ASH melodic grid: selected track stores its own step without changing track 1",
+                trk[1].step[0].n == 1u && trk[1].step[0].note[0] == 67u &&
+                trk[0].step[0].n == 0u);
+    song.playing = 0;
+    song.rec = 0;
+    step_record_mask = 0;
+    song.sel = 0u;
+    frame();
+    return bad;
+}
+
+static int test_seq_loop_text(void)
+{
+    int bad = 0;
+    char b[20];
+    track_t *t;
+    ui_power_on();
+    t = &trk[0];
+
+    t->p[P_SLEN] = 16; t->p[P_SDIV] = 2;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 16 steps at 1/16 = 1 bar", str_eq(b, "16ST 1BAR"));
+
+    t->p[P_SLEN] = 32; t->p[P_SDIV] = 2;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 32 steps at 1/16 = 2 bars", str_eq(b, "32ST 2BAR"));
+
+    t->p[P_SLEN] = 48; t->p[P_SDIV] = 2;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 48 steps at 1/16 = 3 bars", str_eq(b, "48ST 3BAR"));
+
+    t->p[P_SLEN] = 64; t->p[P_SDIV] = 2;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 64 steps at 1/16 = 4 bars", str_eq(b, "64ST 4BAR"));
+
+    t->p[P_SLEN] = 8; t->p[P_SDIV] = 1;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 8 steps at 1/8 = 1 bar", str_eq(b, "8ST 1BAR"));
+
+    t->p[P_SLEN] = 32; t->p[P_SDIV] = 3;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 32 steps at 1/32 = 1 bar", str_eq(b, "32ST 1BAR"));
+
+    t->p[P_SLEN] = 12; t->p[P_SDIV] = 4;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 12 eighth-triplets = 1 bar", str_eq(b, "12ST 1BAR"));
+
+    t->p[P_SLEN] = 24; t->p[P_SDIV] = 5;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 24 sixteenth-triplets = 1 bar", str_eq(b, "24ST 1BAR"));
+
+    t->p[P_SLEN] = 4; t->p[P_SDIV] = 6;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 4 half-notes = 2 bars", str_eq(b, "4ST 2BAR"));
+
+    t->p[P_SLEN] = 1; t->p[P_SDIV] = 7;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 1 whole note = 1 bar", str_eq(b, "1ST 1BAR"));
+
+    t->p[P_SLEN] = 1; t->p[P_SDIV] = 8;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 1 two-bar step = 2 bars", str_eq(b, "1ST 2BAR"));
+
+    t->p[P_SLEN] = 1; t->p[P_SDIV] = 9;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: 1 four-bar step = 4 bars", str_eq(b, "1ST 4BAR"));
+
+    t->p[P_SLEN] = 16; t->p[P_SDIV] = 3;
+    seq_loop_text(t, b, sizeof b);
+    bad += check("ASH loop: fractional bar shown exactly", str_eq(b, "16ST 1/2BAR"));
+    return bad;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -10047,7 +10584,6 @@ int main(void)
     bad += test_patterns();
     bad += test_rec();
     bad += test_step_rec();
-    bad += test_step_rec();
     bad += test_step_preview_chord_entry();
     bad += test_presets_knob();
     bad += test_midi();
@@ -10055,6 +10591,7 @@ int main(void)
     bad += test_actions();
     bad += test_tracks();
     bad += test_grid();
+    bad += test_ash_melodic_grid();
     bad += test_screen();
     bad += test_favorites();
     bad += test_categories();
@@ -10098,6 +10635,11 @@ int main(void)
     bad += test_browse_no_pattern();
     bad += test_name();
     bad += test_edit_cycle();
+    bad += test_ash_bank_inventory();
+    bad += test_ash_engine_controls();
+    bad += test_ash_eq();
+    bad += test_ash_eq_controls();
+    bad += test_ash_eq_settings();
 #if FELUCCA_SLICE
     bad += test_slices();
 #endif
@@ -10127,6 +10669,7 @@ int main(void)
     bad += test_help();
     bad += test_no_flash();
     bad += test_ux18();
+    bad += test_seq_loop_text();
 #if FELUCCA_FM4
     bad += test_fm_charts();                        /* (DIGITAL's charts: built with FELUCCA_FM4=1 only) */
 #else

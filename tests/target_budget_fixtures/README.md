@@ -31,9 +31,12 @@ isolated updates and clean negative/nonnumeric budget failures. A zero-cost
 function can update/read a zero budget; any positive cost exceeds that baseline
 without dividing by zero. Malformed input is rejected before rewriting a budget.
 
-Existing policies remain: missing disassembly skips, missing budgets warn and
-pass, numeric extra entries are ignored, short budget lines are skipped, and any
-nonempty `BUDGET_UPDATE` value (including `0`) rewrites. Updates omit optional
+Existing policies remain: missing disassembly skips, missing non-EQ budgets warn
+and pass, numeric extra entries are ignored, short budget lines are skipped, and
+any nonempty `BUDGET_UPDATE` value (including `0`) rewrites. The ASH EQ functions
+`ash_eq_sample` and `ash_eq_track_block` are an explicit exception: both measured
+baselines are mandatory in normal checks, and omission fails. An intentional
+`BUDGET_UPDATE=1` run may populate them from the compiled target disassembly. Updates omit optional
 functions and bypass growth checks, but missing required functions still fail.
 The parser hardening does not change `FUNCS`, `OPTIONAL`, `ONE_CORE`, loop-span
 merging, weights, tolerance or checked-in budgets.

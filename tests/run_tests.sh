@@ -4,6 +4,9 @@
 # Host tests of the Felucca sources (no hardware). Run from the repo root after ./build.sh:
 #   tests/run_tests.sh
 #
+# ASH sound-bank static audit (tests/ash_sound_audit.py): fixed-bank counts and schemas plus the data-driven SAMPLE generator table, unique labels and parameter vectors,
+#                   ADSR / FX bounds, voice-mode flags, phrase indices, preset-vector/control-schema alignment, numeric parameter limits (including symbolic enum values), descriptor links and engine registry wiring;
+#                   not a substitute for listening.
 # Regression suite (tests/regress.c, tests/target_budget.py; details at the top of regress.c):
 #   golden renders  every engine x preset, the GM map on DRUM, voice modes, FX sends, a 4-track mix: one hash
 #                   each in tests/golden.txt. A change of the sound fails with the list of renders.
@@ -35,7 +38,7 @@
 #                   one-step undo of both (SAVE held), REC on TRACKS / SEQ / ARP, STEP and ARP while recording,
 #                   MIDI IN ROUT, saves refused while playing and the OVERWRITE? dialog, MUTE on TRACKS KNOB 1, FM6's operator
 #                   pages (each byte alone, SLOT OWN, the sound, undo, the macros, projects / user presets),
-#                   the DRUM grid (keys, knobs, LEDs, pages, live recording into it, BEAT from PATTERNS).
+#                   the DRUM grid (keys, knobs, LEDs, pages, live recording into it, BEAT from PATTERNS); ASH's pitched 16-step grid (ACC mode toggle, LIVE / DRUM mode guards, chord-tone toggles, pages 1..4 and per-track note memory).
 # DRUM STRESS (tests/drumfuzz_test.c, #211): ASan / UBSan, a synth sequence playing while the DRUM grid is edited at random
 #                   (keys, locks, lanes, HIT / ACC, EDIT, undo, SEQ TOOLS, engines, kits, the MENU), the audio ISR emulated
 #                   anywhere in the main loop; also with a SONG playing; a step over 5 s is a hang.
@@ -218,6 +221,8 @@ run() {
     fi
 }
 
+run "ASH preset-bank curation: counts, unique engine vectors, ADSR, FX and phrase metadata" python3 tests/ash_sound_audit.py
+run "ASH heavy-engine architecture: GRAIN decode ceilings, PHYS state/models, FM6 voice lifetime" python3 tests/engine_arch_audit.py
 run "package flash boundaries (synthetic SDK)" python3 tests/fm1pkg_test.py
 run "package flash boundaries (Python -O, synthetic SDK)" python3 -O tests/fm1pkg_test.py
 
@@ -234,7 +239,7 @@ run "TRS UART: pending events, stale counts, exact packets and continuous traffi
 run "flash storage (A/B, torn writes)" "$OUT/storage_test"
 
 $CC -o "$OUT/upreset_test" tests/upreset_test.c
-run "user presets (UP_PUT parser, bank round trip, versions, PHYS DRUM and SAMPLE PERC -> DRUM, grid records, DIGITAL kept)" "$OUT/upreset_test"
+run "user presets (UP_PUT parser, bank round trip, legacy mapping, malformed-pattern recovery, PHYS DRUM and SAMPLE PERC -> DRUM, grid records)" "$OUT/upreset_test"
 
 $CC -o "$OUT/input_test" tests/input_test.c
 run "keys and buttons: fast press, long release, bouncy contacts (one note each), glitches, encoders" "$OUT/input_test"
@@ -383,7 +388,7 @@ if [ -f build/gen/felucca_tables.h ]; then
     run "UI renders with FELUCCA_FM4=1: DIGITAL's screens (EDIT, OP ENV, the 8 algorithm charts), lint, GREY gray, MONO neutral" \
         "$OUT/ui_render_fm4" build/ui_fm4 build/ui_fm4_slot
     $CC -w -Ibuild/gen -Ifirmware/src -o "$OUT/audio_test" tests/audio_test.c -lm
-    run "audio: overload protection, bounded fades and DMA diagnostics" "$OUT/audio_test"
+    run "audio: ASH EQ frequency response, stereo state, flat bypass and full-scale headroom; overload protection, bounded fades and DMA diagnostics" "$OUT/audio_test"
     $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/click_test" tests/click_test.c -lm
     run "metronome and count-in: beats sample for sample (internal and external clock), accent, level, MASTER, not in USB, count-in timing, notes onto step 1" "$OUT/click_test"
     $CC -w -Ibuild/gen -Ifirmware/src -o "$OUT/persistence_test" tests/persistence_test.c -lm
@@ -523,7 +528,7 @@ if [ -f build/gen/felucca_tables.h ]; then
         mkdir -p build/sample_demo build/piano_hd
         python3 tools/gen_samples.py --user-slot PIANO "PIANO HD" build/piano_hd/PIANO_HD >/dev/null
         $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/sample_test" tests/sample_test.c -lm
-        run "SAMPLE: PIANO (5 zones as 1.1.5: splits, pitch, length, GRAIN), SLICE's PIANO, a PIANO HD slot" "$OUT/sample_test" \
+        run "SAMPLE: built-in PIANO, GRAIN and SLICE, user-slot PIANO HD identity, invalid-slot rejection and recovery" "$OUT/sample_test" \
             build/piano_hd/PIANO_HD build/sample_demo
     else
         echo "== skip SAMPLE's PIANO (no CC0 library: assets/samples-cc0, tools/fetch_cc0.py)"

@@ -135,7 +135,7 @@ static void phys_note_on(track_t *t, voice_t *v)
     if (!S)
         return;
     if ((!v->env && !v->env_out) || S->model != md)     /* a fresh voice (not a retrigger): from rest */
-        phys_reset(S, md, rng());
+        phys_reset(S, md, PHYS_RSEED(t));
     switch (md) {
     case PM_MODAL:
     case PM_MEMB:

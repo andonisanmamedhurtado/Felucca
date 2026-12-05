@@ -833,6 +833,56 @@ static void sound_name(const track_t *t, char *b)
         str_cpy(b, e->presets[t->preset % e->npresets].name, 16);
 }
 
+/* The sequencer's three visible input states. Kept separate from button handling so drawing cannot
+ * change recording behaviour; the host UI tests exercise every state. */
+static const char *seq_mode_label(void)
+{
+    if (ui.home || cur_page()->graph != GR_ROLL || drum_track(TSEL))
+        return 0;
+    if (!((song.rec >> song.sel) & 1u))
+        return "LIVE";
+    if (((step_record_mask >> song.sel) & 1u) || (!song.playing && !seq_counting()))
+        return "STEP";
+    return "REC";
+}
+
+/* ASH SYNTH LAB: exact loop length in steps and 4/4 bars.
+ * N_DIV's stored indices are stable; these are ticks per step (96 ticks = one bar). */
+static uint32_t seq_loop_gcd(uint32_t a, uint32_t b)
+{
+    while (b) {
+        uint32_t r = a % b;
+        a = b;
+        b = r;
+    }
+    return a ? a : 1u;
+}
+void seq_loop_text(const track_t *t, char *b, uint32_t size)
+{
+    static const uint16_t DIV_TICKS[10] = {24, 12, 6, 3, 8, 4, 48, 96, 192, 384};
+    uint32_t len = (uint32_t)clamp(t->p[P_SLEN], 1, NSTEP);
+    uint32_t div = (uint32_t)clamp(t->p[P_SDIV], 0, 9);
+    uint32_t ticks = len * DIV_TICKS[div], g = seq_loop_gcd(ticks, 96u);
+    uint32_t num = ticks / g, den = 96u / g, n;
+    b[0] = 0;
+    fmt_int(b, (int32_t)len);
+    n = str_len(b);
+    str_cpy(b + n, "ST ", size - n);
+    n = str_len(b);
+    if (den == 1u) {
+        fmt_int(b + n, (int32_t)num);
+        n = str_len(b);
+    } else {
+        fmt_int(b + n, (int32_t)num);
+        n = str_len(b);
+        str_cpy(b + n, "/", size - n);
+        n = str_len(b);
+        fmt_int(b + n, (int32_t)den);
+        n = str_len(b);
+    }
+    str_cpy(b + n, "BAR", size - n);
+}
+
 static void draw_foot(void)
 {
     char s[48], pn[16], ti[20], ln[24];
@@ -847,9 +897,19 @@ static void draw_foot(void)
         str_cpy(ti, "HOME", sizeof ti);
     else                                               /* page title + number in its family: "ENV DEST 2/2" */
         page_title(ti);
-    if (!ui.home && pg->graph == GR_ROLL && !drum_track(t) && ((song.rec >> song.sel) & 1u)) {
-        if ((step_record_mask >> song.sel) & 1u) str_cpy(ti, "STEP REC", sizeof ti);
-        else if (song.playing) str_cpy(ti, "LIVE REC", sizeof ti);
+    /* ASH SYNTH LAB: visible state only; the original Felucca input gestures remain untouched.
+     * Show the loop length on both the melodic roll and the DRUM grid. */
+    if (!ui.home && pg->graph == GR_ROLL) {
+        char loop[20];
+        const char *mode = seq_mode_label();
+        seq_loop_text(t, loop, sizeof loop);
+        if (mode) {
+            str_cpy(ti, mode, sizeof ti);
+            str_cpy(ti + str_len(ti), " ", sizeof ti - str_len(ti));
+            str_cpy(ti + str_len(ti), loop, sizeof ti - str_len(ti));
+        } else if (drum_track(t)) {
+            str_cpy(ti, loop, sizeof ti);
+        }
     }
     str_cpy(s, ename, sizeof s);
     s[str_len(s) + 1u] = 0;
@@ -860,7 +920,7 @@ static void draw_foot(void)
         uint32_t ph = song.playing && t->seq_idx / 16u == ui.bank ? t->seq_idx : 0xFFu;
         sig = str_hash(0x9E3779B9u, s) + ph * 97u + (song.seq_mode ? ui.cursor : 0xFFu) * 3001u + steps_hash(t) +
               (ui.home ? 0u : page_icon(pg)) * 7121u +
-              ui.bank * 7u + (uint32_t)t->p[P_SLEN] * 13u;
+              ui.bank * 7u + (uint32_t)t->p[P_SLEN] * 13u + (uint32_t)t->p[P_SDIV] * 19u;
     }
     if (act_cols()) {                                  /* the hint, and whether OCT+ would act */
         char ha[16], hb[16];
@@ -869,6 +929,8 @@ static void draw_foot(void)
     }
     if (grid_on())
         sig += 0x51EDu + (uint32_t)black_held(GK_ACC) * 977u;
+    if (melodic_grid_on())
+        sig += 0xA51Du + (uint32_t)seq_last_note(t) * 977u;
     help = ui.help_t && !ui.ml.on ? help_page() : 0;   /* 1.5, HELP ON: the page's hint for ~2 s after it was entered
                                                        * (not while MIDI LEARN shows its line) */
     if (help)
@@ -902,6 +964,18 @@ static void draw_foot(void)
         int32_t kw = kh_w(KC_OCTUP, "DONE");
         cv_free_text(8, 2, &AF_S, ln, T_ACCENT, T_BG, 232 - kw - 8 - 8);
         cv_key_row(232 - kw, 232, 2, &kh, 1, 1u, T_BG);
+    } else if (melodic_grid_on()) {
+        char b[16], note[8];
+        uint32_t len = (uint32_t)t->p[P_SLEN], n = seq_last_note(t);
+        str_cpy(b, "PAGE ", sizeof b);
+        fmt_int(b + 5, (int32_t)ui.bank + 1);
+        str_cpy(b + str_len(b), "/", 4);
+        fmt_int(b + str_len(b), (int32_t)((len + 15u) / 16u));
+        cv_text(8, 2, &AF_S, b, T_THEME);
+        str_cpy(note, "NOTE ", sizeof note);
+        str_cpy(note + str_len(note), N_NOTE[n % 12u], sizeof note - str_len(note));
+        fmt_int(note + str_len(note), (int32_t)(n / 12u) - 1);
+        cv_text_r(232, 2, &AF_S, note, T_ACCENT, T_BG);
     } else if (grid_on() && !detail_on()) {          /* row 1: the page, and what the keys do (DETAIL: the steps) */
         char b[16];
         uint32_t len = (uint32_t)t->p[P_SLEN];
@@ -1609,6 +1683,39 @@ static void style_apply(void)
     }
 }
 
+static void draw_ash_eq(void)
+{
+    static const char *const band_name[4] = {"60 Hz", "250 Hz", "2.5 kHz", "10 kHz"};
+    static uint32_t shown_sig;
+    const int8_t *g = ui.eq_master ? ash_eq_master : ash_eq_track[ui.eq_track % NTRK];
+    uint32_t i, sig = (ui.eq_master ? 0xE011u : 0xE022u) + ui.eq_track * 31u;
+    char value[12];
+    for (i = 0; i < 4u; i++)
+        sig = sig * 33u + (uint8_t)g[i];
+    if (!ui.force && sig == shown_sig)
+        return;
+    shown_sig = sig;
+    lcd_fill(0, H_HEAD, 240, 240 - H_HEAD, T_BG);
+    draw_head();
+    draw_text_box(0, 34, 240, &AF_M, ui.eq_master ? "MASTER EQ" : "TRACK EQ", T_THEME, 1);
+    for (i = 0; i < 4u; i++) {
+        int32_t x = 3 + (int32_t)i * 59;
+        int32_t v = clamp(g[i], -12, 12);
+        lcd_fill(x, 76, 54, 88, T_SURF);
+        draw_text_box(x, 84, 54, &AF_S, band_name[i], T_MID, 1);
+        if (v > 0) {
+            value[0] = '+';
+            fmt_int(value + 1, v);
+        } else {
+            fmt_int(value, v);
+        }
+        str_cpy(value + str_len(value), " dB", sizeof value - str_len(value));
+        draw_text_box(x, 112, 54, &AF_M, value, T_THEME, 1);
+    }
+    draw_text_box(0, 178, 240, &AF_S, "KNOBS 1-4: -12 TO +12 dB", T_MID, 1);
+    draw_text_box(0, 206, 240, &AF_S, "HOLD OCT- + OCT+ TO EXIT", T_THEME, 1);
+}
+
 static void ui_draw_page(uint32_t counting);
 static void ui_draw(void)
 {
@@ -1651,6 +1758,11 @@ static void ui_draw_page(uint32_t counting)
     }
     if (name_on()) {                                    /* NAME: a user preset's or a project's (ui_name.c) */
         name_draw();
+        return;
+    }
+    if (ui.eq_open) {
+        draw_ash_eq();
+        ui.force = 0;
         return;
     }
     if (ui.layer) {                                     /* a layer's map over the page (ui_layer.c) */

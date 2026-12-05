@@ -181,7 +181,7 @@ static int keys(void)
     t->p[P_CHRD] = CH_DIA3;
     key_down(K_D4);
     bad += check("a key plays its chord (D4: D F A), MIDI OUT the three", gate_note(t, 62) && gate_note(t, 65) && gate_note(t, 69) &&
-                 ngated(t) == 3u && mo_w == 3u && last_note == 62);
+                 ngated(t) == 3u && mo_w == 3u && seq_last_note(t) == 62u);
     bad += check("  chord_last: Dm for the CHORD page", chord_last[0].root == 62 && chord_last[0].n == 3u);
     t->p[P_CHRD] = CH_MIN7; t->p[P_VOIC] = VC_BASS;               /* changed while held */
     key_up(K_D4);

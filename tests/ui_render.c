@@ -1251,7 +1251,7 @@ static void setup(int s)
     case S_EDIT_WHEEL: eng(7); go_title("EDIT 1"); ui.hot_col = 1; ui.hot_t = 30; break;
     case S_EDIT_SAMPLE: {
         uint32_t i;
-        eng(4); go_title("EDIT 1"); last_note = 60;
+        eng(4); go_title("EDIT 1"); seq_set_last_note(TSEL, 60u);
         for (i = 0; i < 4000u && !sample_wave.ready; i++) sample_wave_tick(TSEL);
         break;
     }

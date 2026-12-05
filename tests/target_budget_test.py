@@ -171,11 +171,25 @@ class CommandLineFixtures(unittest.TestCase):
         self.assert_status(result, 0)
         self.assertIn("no budget (BUDGET_UPDATE=1 adds it)", result.stdout)
 
+    def test_missing_eq_baseline_fails_and_update_adds_it(self):
+        eq = ("ash_eq_sample", "ash_eq_track_block")
+        self.write_budget(omit=eq)
+        result = self.cli()
+        self.assert_status(result, 1)
+        for name in eq:
+            self.assertIn(f"FAIL required baseline missing for {name}", result.stdout)
+        result = self.cli(update="1")
+        self.assert_status(result, 0)
+        updated = self.budget.read_text()
+        for name in eq:
+            self.assertTrue(any(line.split()[:1] == [name] and len(line.split()) == 2 for line in updated.splitlines()))
     def test_missing_budget_file_warns_but_passes(self):
         self.budget.unlink()
         result = self.cli()
-        self.assert_status(result, 0)
-        self.assertEqual(result.stdout.count("no budget"), len(self.required) - len(ESTIMATOR["ONE_CORE"]))
+        self.assert_status(result, 1)
+        self.assertEqual(result.stdout.count("no budget"), len(self.required) - len(ESTIMATOR["ONE_CORE"]) - 2)
+        self.assertIn("FAIL required baseline missing for ash_eq_sample", result.stdout)
+        self.assertIn("FAIL required baseline missing for ash_eq_track_block", result.stdout)
         self.assertFalse(self.budget.exists())
 
     def test_undecoded_back_edge_fails_without_rewriting(self):

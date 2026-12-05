@@ -115,6 +115,9 @@ static void midi_play(track_t *t, uint32_t ch, uint32_t note, uint32_t vel)
     for (i = 0; i < n; i++)
         if (!midi_note_held(t, nn[i]) && !midi_local_held(t, nn[i]))
             input_on(t, nn[i], vel);
+    /* MIDI IN is a live performance source too: make its played source note
+     * available to ASH's melodic step grid, just like the physical keyboard. */
+    seq_set_last_note(t, (uint8_t)note);
     if (n > 1u || nn[0] != note) {
         mchord_t *m = &mchord[f];
         m->ch = (uint8_t)ch;
@@ -167,7 +170,12 @@ static void __attribute__((noinline)) midi_forget_track(uint32_t track)
 {
     uint32_t ch, note;
     for (ch = 0; ch < 16u; ch++) {
-        if (!(midi_ch[ch].targets & (1u << track)))
+        uint8_t owns = midi_ch[ch].targets & (1u << track);
+        /* CC1 is also cached per channel. A channel can send expression
+         * before it owns a note, so targets alone is not enough to find it. */
+        if (midi_track(ch) == &trk[track] || owns)
+            midi_ch[ch].wheel = 0;
+        if (!owns)
             continue;
         for (note = 0; note < 128u; note++)
             if ((midi_notes[ch][note] & 0x7Fu) == track + 1u)
@@ -178,6 +186,10 @@ static void __attribute__((noinline)) midi_forget_track(uint32_t track)
     midi_owners[track] = 0;
     mchord_forget(track);
     midi_bend_q8[track] = midi_bend_target[track] = 0;
+    /* A preset/engine panic invalidates the old performance state as well
+     * as its note ownership. Do not carry external expression into the new
+     * sound after its voices have been silenced. */
+    mod_midi(&trk[track], 0xB0u, 121u, 0u);
 }
 
 static void midi_silence_track(uint32_t track)
@@ -336,6 +348,13 @@ static void midi_control(uint32_t ch, uint32_t cc, uint32_t value)
         c->wheel = 0;
         c->rpn_msb = c->rpn_lsb = 127;
         midi_expression_channel(ch);
+        /* CC1 / CC11 / channel aftertouch also feed the modulation matrix.
+         * Reset every part currently owned by this channel, including its
+         * current routing target, just as a route change and MIDI overflow do. */
+        mask = midi_targets(ch);
+        for (i = 0; i < NTRK; i++)
+            if (mask & (1u << i))
+                mod_midi(&trk[i], 0xB0u, 121u, 0u);
         midi_pedal_up(ch);
         break;
     case 64:
@@ -364,10 +383,12 @@ static void midi_control(uint32_t ch, uint32_t cc, uint32_t value)
     }
 }
 
-/* ROUT CH1-4 listens to channels 1..4 only (1.2: CH5-8, CH9-12, CH13-16 to their four). A switch to a block from
- * SEL or another block (events_block, before the queue) lets go of what the other channels hold: their notes
- * released (also pedal-held ones), their pedal, bend, wheel and RPN selection reset, so no note can hang on a
- * channel that is no longer heard. Each part's bend then follows its own channel of the block. */
+/* ROUT CH1-4 listens to channels 1..4 only (1.2: CH5-8, CH9-12, CH13-16 to their four). A switch to a block
+ * from SEL or another block (events_block, before the queue) lets go of what the other channels hold: their notes
+ * released (also pedal-held ones), their pedal, bend and RPN selection reset, so no note can hang on a channel
+ * that is no longer heard. Controller modulation is cleared on all parts as the channel-to-part assignment changes;
+ * the newly selected block starts clean and its controllers can be sent again. */
+
 static void __attribute__((noinline)) midi_route_block(void)
 {
     uint32_t ch, note;
@@ -380,10 +401,17 @@ static void __attribute__((noinline)) midi_route_block(void)
         for (note = 0; note < 128u; note++)
             if (midi_notes[ch][note])
                 midi_release(ch, note);
-        c->pedal = c->wheel = 0;
+        c->pedal = 0;
         c->bend = 0;
         c->rpn_msb = c->rpn_lsb = 127;
     }
+    /* Track modulation (CC1, CC11, channel pressure) is stored on the part,
+     * not the channel. Clear it too: otherwise a controller from a channel
+     * that has just become inaudible remains latched on the newly routed part. */
+    for (ch = 0; ch < 16u; ch++)
+        midi_ch[ch].wheel = 0;
+    for (ch = 0; ch < NTRK; ch++)
+        mod_midi(&trk[ch], 0xB0u, 121u, 0u);
 }
 
 /* Program Change (1.5.1, #179 by renebohne): the track the channel plays (ROUT as for notes) takes program d1. Only

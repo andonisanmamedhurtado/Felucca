@@ -45,10 +45,16 @@ static int controls_test(void)
     bad += check("bend is smoothed toward the target in the real voice renderer", midi_bend_q8[0] > before && midi_bend_q8[0] < midi_bend_target[0]);
     for (uint32_t i = 0; i < 64; i++) track_render(t, out, CTL);
     bad += check("bend smoothing reaches the exact target without changing saved pitch", midi_bend_q8[0] == 3200 && t->p[P_TRANS] == 0 && t->v[0].note == 60);
-    queued(0xB0, 121, 0, 1);
-    bad += check("Reset Controllers centres bend and preserves RPN sensitivity", !midi_bend_target[0] && midi_ch[0].semis == 12 && gate_note(t, 60));
     queued(0xB0, 1, 87, 1); queued(0xB0, 11, 23, 1); queued(0xD0, 90, 0, 1);
-    bad += check("existing modwheel/expression/aftertouch stay routed to the track", t->mw == 87 && t->ex_off == 104 && t->at == 90);
+    bad += check("modwheel, expression and aftertouch latch on their destination track",
+                 t->mw == 87 && t->ex_off == 104 && t->at == 90 && midi_ch[0].wheel == 87);
+    queued(0xB0, 121, 0, 1);
+    bad += check("Reset Controllers clears bend, CC1, CC11, aftertouch and wheel, preserves RPN sensitivity and held notes",
+                 !midi_bend_target[0] && !t->mw && !t->ex_off && !t->at && !midi_ch[0].wheel &&
+                 midi_ch[0].semis == 12 && midi_ch[0].cents == 50 && gate_note(t, 60));
+    queued(0xB0, 1, 87, 1); queued(0xB0, 11, 23, 1); queued(0xD0, 90, 0, 1);
+    bad += check("modwheel/expression/aftertouch can be used again after Reset Controllers",
+                 t->mw == 87 && t->ex_off == 104 && t->at == 90);
     queued(0xE3, 127, 127, 1);
     bad += check("drum track ignores pitch bend", !midi_bend_target[3]);
     return bad;
@@ -68,6 +74,20 @@ static int sustain_test(void)
     bad += check("drum note-offs do not accumulate pedal-held owners", !midi_notes[3][36] && !midi_owners[3]);
     queued(0x90, 67, 100, 1); queued(0xB0, 64, 127, 1); queued(0x80, 67, 0, 1); queued(0xB0, 120, 0, 1);
     bad += check("All Sound Off ignores pedal and discards all track ownership", !midi_notes[0][67] && !midi_owners[0] && !t->nheld && !gate_note(t, 67));
+
+    /* Under SEL, several MIDI channels can own the same part. CC120 on one
+     * channel must invalidate every old owner/pedal before a new note arrives. */
+    midi_test_reset(); song.g[G_ROUTE] = 1; song.sel = 0; events_block(CTL);
+    queued(0x90, 69, 100, 1); queued(0x94, 69, 100, 2);
+    queued(0xB4, 64, 127, 2); queued(0x84, 69, 0, 1);
+    bad += check("SEL: two channels own one part before All Sound Off",
+        midi_owners[0] == 2u && gate_note(t, 69) && (midi_notes[4][69] & MIDI_PEDAL_NOTE));
+    queued(0xB0, 120, 0, 1);
+    bad += check("SEL: CC120 on one channel forgets every channel owner and pedal for that part",
+        !midi_owners[0] && !midi_notes[0][69] && !midi_notes[4][69] && !gate_note(t, 69));
+    queued(0x94, 69, 100, 1); queued(0xB4, 64, 0, 1);
+    bad += check("SEL: stale pedal-up after CC120 cannot cut a later note on another channel",
+        midi_owners[0] == 1u && midi_notes[4][69] && gate_note(t, 69));
     return bad;
 }
 static int ownership_test(void)
@@ -87,12 +107,18 @@ static int ownership_test(void)
     queued(0x94, 65, 100, 1); song.sel = 1; queued(0x84, 65, 0, 1);
     bad += check("note-off follows its note-on across selected-track changes", !gate_note(&trk[0], 65) && !midi_notes[4][65]);
     song.sel = 0; queued(0x94, 67, 100, 1); queued(0xB4, 64, 127, 1); queued(0x84, 67, 0, 1);
+    queued(0xB0, 1, 81, 1); queued(0xB0, 11, 19, 1); queued(0xD0, 73, 0, 1);
     panic_req |= 1u; events_block(CTL);
     queued(0x90, 67, 100, 1); queued(0xB4, 64, 0, 1);
-    bad += check("preset panic forgets old pedal owners so later pedal-up preserves new notes", !midi_notes[4][67] && gate_note(&trk[0], 67));
+    bad += check("preset panic forgets old pedal owners and clears CC1/CC11/aftertouch plus idle channel wheel before new notes",
+                 !midi_notes[4][67] && gate_note(&trk[0], 67) && !trk[0].mw && !trk[0].ex_off && !trk[0].at &&
+                 !midi_ch[0].wheel);
+    queued(0xB0, 1, 91, 1); queued(0xB0, 11, 17, 1); queued(0xD0, 88, 0, 1);
     for (uint32_t i = 0; i <= MQ; i++) midi_enqueue(0x09u | 0x90u << 8 | 70u << 16 | 100u << 24, 1);
     events_block(CTL);
-    bad += check("queue overflow recovers ownership and releases stuck notes", !midi_in_overflow && mi_r == mi_w && !midi_owners[0] && !gate_note(&trk[0], 67));
+    bad += check("queue overflow recovers note ownership and clears latched MIDI modulation",
+                 !midi_in_overflow && mi_r == mi_w && !midi_owners[0] && !gate_note(&trk[0], 67) &&
+                 !trk[0].mw && !trk[0].ex_off && !trk[0].at);
     return bad;
 }
 static void clock_setup(uint32_t mode)
@@ -267,15 +293,19 @@ static int route_test(void)
     midi_test_reset(); song.sel = 2; song.g[G_ROUTE] = 1; trk[2].p[P_VOICE] = V_POLY; trk[2].p[P_SUS] = 127; events_block(CTL);
     queued(0x90, 60, 100, 1); queued(0x94, 62, 100, 2); queued(0x99, 64, 100, 1); queued(0x9F, 65, 100, 2);
     bad += check("SEL: channels 1, 5, 10, 16 all play the selected track", gate_note(&trk[2], 60) && gate_note(&trk[2], 62) && gate_note(&trk[2], 64) && gate_note(&trk[2], 65) && !gate_note(&trk[0], 60) && midi_owners[2] == 4u);
-    queued(0xEF, 127, 127, 1); queued(0xB9, 1, 66, 2); queued(0xD4, 33, 0, 1);
-    bad += check("SEL: bend, CC1 and aftertouch from channels 5..16 reach the selected track", midi_bend_target[2] == 512 && trk[2].mw == 66 && trk[2].at == 33);
+    queued(0xEF, 127, 127, 1); queued(0xB9, 1, 66, 2); queued(0xB9, 11, 20, 2); queued(0xD4, 33, 0, 1);
+    bad += check("SEL: bend, CC1/CC11 and aftertouch from channels 5..16 reach the selected track",
+                 midi_bend_target[2] == 512 && trk[2].mw == 66 && trk[2].ex_off == 107 && trk[2].at == 33);
     queued(0xB4, 64, 127, 1); queued(0x84, 62, 0, 2);
     bad += check("SEL: channel 5 pedal holds its note", gate_note(&trk[2], 62) && (midi_notes[4][62] & MIDI_PEDAL_NOTE));
     song.g[G_ROUTE] = 0; events_block(CTL);
     bad += check("SEL -> CH1-4 releases channels 5..16's notes (pedal-held too), keeps channel 1's",
                  !gate_note(&trk[2], 62) && !gate_note(&trk[2], 64) && !gate_note(&trk[2], 65) && gate_note(&trk[2], 60) &&
                  !midi_notes[4][62] && !midi_notes[9][64] && !midi_notes[15][65] && midi_owners[2] == 1u && !midi_ch[4].pedal);
-    bad += check(".. and resets their bend: each part follows its own channel 1..4", !midi_bend_target[2] && !midi_ch[15].bend);
+    bad += check(".. resets bend and channel modulation from the old routing", !midi_bend_target[2] && !midi_ch[15].bend &&
+                 !trk[2].mw && !trk[2].ex_off && !trk[2].at);
+    bad += check("route switch clears stored wheel values on every channel",
+                 !midi_ch[0].wheel && !midi_ch[4].wheel && !midi_ch[9].wheel && !midi_ch[15].wheel);
     queued(0x80, 60, 0, 1);
     bad += check("channel 1's note-off still releases its note after the switch", !any_gate() && !midi_owners[2]);
     return bad;
@@ -324,12 +354,13 @@ static int route_block_test(void)
     ok &= !gate_note(&trk[0], 60) && !gate_note(&trk[1], 62) && !midi_owners[0] && !midi_owners[1] && !midi_ch[4].bend &&
           !midi_ch[5].pedal && !midi_bend_target[0];
     queued(0x98, 64, 100, 1);
-    ok &= gate_note(&trk[0], 64);
-    song.g[G_ROUTE] = 1; events_block(CTL);             /* -> SEL: nothing let go (every channel heard) */
-    ok &= gate_note(&trk[0], 64);
+    queued(0xE8, 127, 127, 1); queued(0xB8, 1, 66, 1); queued(0xB8, 11, 22, 1); queued(0xD8, 77, 0, 1);
+    ok &= gate_note(&trk[0], 64) && midi_bend_target[0] == 512 && trk[0].mw == 66 && trk[0].ex_off == 105 && trk[0].at == 77;
+    song.g[G_ROUTE] = 1; events_block(CTL);             /* -> SEL: preserve note ownership, clear old part expression */
+    ok &= gate_note(&trk[0], 64) && !midi_bend_target[0] && !trk[0].mw && !trk[0].ex_off && !trk[0].at;
     queued(0x88, 64, 0, 1);
     ok &= !any_gate();
-    bad += check("ROUT CH5-8 -> CH9-12 lets go of channels 5..8 (pedal-held too, bend reset); -> SEL keeps notes", ok);
+    bad += check("ROUT CH5-8 -> CH9-12 releases excluded channels; -> SEL keeps held notes but clears stale bend and expression", ok);
     /* the clock is not routed: an external clock runs with ROUT CH13-16 as with CH1-4 */
     clock_setup(1); song.g[G_ROUTE] = 4; events_block(CTL);
     clock_packet(1, 0xFA, 2); clock_to(1, 2, 7);
@@ -428,16 +459,18 @@ static int route_track_test(void)
     midi_test_reset(); song.g[G_ROUTE] = ROUTE_TRACK; trk[0].p[P_VOICE] = V_POLY; events_block(CTL);
     tch(0, 9);
     queued(0x99, 60, 100, 1); queued(0xB9, 64, 127, 1); queued(0x99, 62, 100, 1); queued(0x89, 62, 0, 1);
-    queued(0xE9, 127, 127, 1);
-    ok = gate_note(&trk[0], 60) && gate_note(&trk[0], 62) && midi_bend_target[0] == 512;
+    queued(0xE9, 127, 127, 1); queued(0xB9, 1, 91, 1); queued(0xB9, 11, 23, 1); queued(0xD9, 88, 0, 1);
+    ok = gate_note(&trk[0], 60) && gate_note(&trk[0], 62) && midi_bend_target[0] == 512 &&
+         trk[0].mw == 91 && trk[0].ex_off == 104 && trk[0].at == 88;
     tch(0, 10);
     ok &= !gate_note(&trk[0], 60) && !gate_note(&trk[0], 62) && !midi_owners[0] && !midi_ch[9].pedal && !midi_ch[9].bend &&
-          !midi_bend_target[0];
+          !midi_bend_target[0] && !trk[0].mw && !trk[0].ex_off && !trk[0].at;
     queued(0x9A, 64, 100, 1); queued(0x99, 65, 100, 1);
     ok &= gate_note(&trk[0], 64) && !gate_note(&trk[0], 65);
+    queued(0xB9, 1, 75, 1); queued(0xB9, 11, 35, 1); queued(0xD9, 44, 0, 1);
     queued(0x8A, 64, 0, 1);
     ok &= !any_gate();
-    bad += check("TRACK: T1 10 -> 11 lets go of channel 10 (pedal-held too, bend reset); 11 plays, 10 is ignored", ok);
+    bad += check("TRACK: T1 10 -> 11 releases old notes, bend and latched CC1/CC11/aftertouch; 11 plays, 10 is ignored", ok);
     /* TRACK <-> a block */
     midi_test_reset(); song.g[G_ROUTE] = ROUTE_TRACK; events_block(CTL);
     tch(1, 10);
@@ -888,9 +921,9 @@ static int pc_test(void)
     set_engine_of(t, ENGI_SAMPLE);
     pc(0, 1); frame();
     ok = str_eq(ENGINES[ENGI_SAMPLE]->presets[t->preset].name, "FLUTE");
-    pc(0, 4); frame();
-    ok &= t->eng_req == ENGI_SAMPLE && str_eq(ENGINES[ENGI_SAMPLE]->presets[t->preset].name, "FLUTE");
-    bad += check("  SAMPLE: PC 1 is FLUTE (not PIANO's alias); PC 4 (once PERC) does not turn the track into DRUM", ok);
+    pc(0, 3); frame();
+    ok &= t->eng_req == ENGI_SAMPLE && str_eq(ENGINES[ENGI_SAMPLE]->presets[t->preset].name, "ASH PIANO");
+    bad += check("  SAMPLE: PC 1 skips TRANH to FLUTE; PC 3 skips retired PERC to ASH PIANO", ok);
 
     /* DRUM: the kits as KIT steps through them */
     {
@@ -923,25 +956,33 @@ static int pc_test(void)
         pc(1, 4); frame();
         ok = f->preset == 4 && f->p[P_E7] == 4 && fm6_slot[1] == 4u && f->p[P_E6] == 30;   /* PAD: F5, DTUN 30 */
         bad += check("  FM6: 0..7 its presets (PC 4: PAD, SLOT F5, its DTUN)", ok);
+        /* The ASH FM6 bank has 24 Program Change presets. The external voice bank starts at PC 24. */
         pc(1, 8); frame();
-        ok = f->p[P_E7] == 4 && fm6_slot[1] == 4u;
-        fm6_bank_used = 1u | 1u << 5;
+        ok = f->preset == 8u && f->p[P_E7] == 7 && fm6_slot[1] == 7u;  /* GLASS FM */
+        pc(1, 15); frame();
+        ok &= f->preset == 15u && f->p[P_E7] == 2;                     /* SUB MOD */
+        int16_t keep_dtun = f->p[P_E6];                                /* B-bank loads the voice, not the track macros */
+        pc(1, 24); frame();                                            /* no bank: ignored */
+        bad += check("  FM6: PC 24 is ignored while B1 is absent", f->preset == 15u && f->p[P_E7] == 2);
+        fm6_bank_used = 1u | 1u << 5 | 1u << 31;
         fm6_bank_read = pc_bank_read;
-        pc(1, 8); frame();
+        pc(1, 24); frame();                                            /* B1 */
         fm6_unpack(FM6_FACTORY[2], v);
-        ok &= f->p[P_E7] == (int16_t)(FM6_OWN + 1u) && fm6_slot[1] == FM6_OWN + 1u && pc_bank_k == 0u &&
-              !memcmp(v, fm6_patch[1], FP_SIZE) && f->p[P_E6] == 30 && f->preset == 4;
-        pc(1, 9); frame();
-        ok &= f->p[P_E7] == (int16_t)(FM6_OWN + 1u);
-        pc(1, 13); frame();
-        ok &= f->p[P_E7] == (int16_t)(FM6_OWN + 6u) && pc_bank_k == 5u;
-        pc(1, 8u + FM6_NBANK); frame();
-        ok &= f->p[P_E7] == (int16_t)(FM6_OWN + 6u);
+        bad += check("  FM6: PC 24 loads B1 and preserves the preset's other parameters",
+                     f->p[P_E7] == (int16_t)(FM6_OWN + 1u) && fm6_slot[1] == FM6_OWN + 1u && pc_bank_k == 0u &&
+                     !memcmp(v, fm6_patch[1], FP_SIZE) && f->p[P_E6] == keep_dtun && f->preset == 15u);
+        pc(1, 25); frame();                                            /* empty B2 */
+        bad += check("  FM6: empty B2 is ignored", f->p[P_E7] == (int16_t)(FM6_OWN + 1u));
+        pc(1, 29); frame();                                            /* B6 */
+        bad += check("  FM6: PC 29 loads B6", f->p[P_E7] == (int16_t)(FM6_OWN + 6u) && pc_bank_k == 5u);
+        pc(1, 55); frame();                                            /* B32 */
+        bad += check("  FM6: PC 55 loads B32", f->p[P_E7] == (int16_t)(FM6_OWN + 32u) && pc_bank_k == 31u);
+        pc(1, 56); frame();                                            /* past B32 */
+        bad += check("  FM6: PC 56 past B32 is ignored", f->p[P_E7] == (int16_t)(FM6_OWN + 32u));
         pc(1, 0); frame();
-        ok &= f->p[P_E7] == 0 && fm6_slot[1] == 0u && f->p[P_E6] == 0;
+        bad += check("  FM6: PC 0 returns to factory slot 0", f->p[P_E7] == 0 && fm6_slot[1] == 0u && f->p[P_E6] == 0);
         fm6_bank_used = 0;
         fm6_bank_read = 0;
-        bad += check("  FM6: 8.. the voice bank B1..B32 through SLOT (the rest stays), an empty or no bank ignored", ok);
     }
 
     /* ROUT */

@@ -1,53 +1,38 @@
 # Felucca
 
-[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
-
-> Felucca is not actively maintained. I'm now developing [Fune](https://github.com/hugelton/Fune).
+[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0-only-blue.svg)](LICENSE)
 
 Felucca is open-source custom synthesizer firmware for the **M-VAVE FM-1**.
 
-The FM-1 is the only supported hardware target. This project does not provide, maintain, or accept requests for ports to other devices or software platforms.
+## ASH AUDIO LAB — ASH SYNTH LAB
 
-## ASH Volca-Killer fork
+This repository contains the independent **ASH SYNTH LAB** project by **ASH AUDIO LAB**, built on Felucca for the M-VAVE FM-1.
 
-This repository is the independent **ASH Volca-Killer** customisation of Felucca for the M-VAVE FM-1.
-
-- Project author / alias: **Andoni Sanmamed Hurtado — ASH** ([`@ash_techno`](https://instagram.com/ash_techno)).
-- Direction: hypnotic, dark and acid techno sound design, with intended MIDI-clock synchronisation to an external Roland TR-8.
+- Artist / project identity: **ASH** ([`@ash_techno`](https://instagram.com/ash_techno)).
+- Musical direction: dark hypnotic techno, hardgroove, tribal textures, basses, stabs and evolving sequences.
 - Firmware base: [Hügelton Instruments / Felucca](https://github.com/hugelton/Felucca). Original copyright notices, third-party notices and licences remain in force.
-- Current implementation status, verified build and hardware constraints: [ASH_VOLCA_KILLER.md](ASH_VOLCA_KILLER.md).
+- Current implementation, verified build state and hardware limitations: [ASH_SYNTH_LAB.md](ASH_SYNTH_LAB.md).
 
-The ASH identity describes this independent fork. The boot screen currently remains the original Felucca screen while the firmware is being stabilised; the custom ASH sound banks and editor are still in development.
+ASH sound profiles are original designs using the synthesis engines already present in Felucca. Commercial instruments are sonic references only; no proprietary code, samples or factory presets are copied.
 
 ## Install
 
-**Stable release: 1.8.4.** Connect your FM-1 by USB and use the [web installer](https://hugelton.github.io/Felucca/) in Chrome or Edge. The installer offers a way back to the official V15 or V16 firmware. Back up your projects and presets before changing firmware.
+Use the upstream [Felucca web installer](https://hugelton.github.io/Felucca/) only for builds explicitly documented as compatible. **Do not install an experimental ASH build until its matching release and recovery instructions are published.** Back up projects and presets before changing firmware.
 
-**Newer FM-1 flash.** Some newer FM-1 units use UC25HQ80 flash (JEDEC ID `0xB36014`). 1.8.2 and later recognise it. On such a unit, 1.8.1 and earlier cannot start an update; see the [1.8.2 release notes](https://github.com/hugelton/Felucca/releases/tag/v1.8.2) for the way back through the official V15.
+## Resources
 
-## Project resources
-
-- [Web installer](https://hugelton.github.io/Felucca/)
-- [Web editor](https://hugelton.github.io/Felucca/webapp/editor/) ([source](https://github.com/hugelton/Felucca-WebApp))
-- [Try it in your browser](https://hugelton.github.io/Felucca/webapp/try/): a demo of the firmware, no FM-1 needed
+- [Upstream web editor](https://hugelton.github.io/Felucca/webapp/editor/)
+- [Upstream browser demo](https://hugelton.github.io/Felucca/webapp/try/)
 - [Manual and release notes](https://github.com/hugelton/Felucca/wiki/Home)
 - [Building from source](BUILDING.md)
-- [Issue tracker](https://github.com/hugelton/Felucca/issues)
+- [ASH SYNTH LAB implementation status](ASH_SYNTH_LAB.md)
 
-The firmware uses [Felucca-Engines](https://github.com/hugelton/Felucca-Engines) (MIT) for its built-in sound engines and [felucca-bsp](https://github.com/hugelton/felucca-bsp) (MPL-2.0) for the FM-1 hardware layer. Neither repository implies support for Felucca on other hardware.
+The firmware uses [Felucca-Engines](https://github.com/hugelton/Felucca-Engines) (MIT) and [felucca-bsp](https://github.com/hugelton/felucca-bsp) (MPL-2.0). Their licences remain applicable.
 
-## Development and support
+## Development and licensing
 
-Felucca focuses on the FM-1. Third-party modifications and ports are independent projects and are not tested or supported here. Contributions are considered at the maintainer's discretion; no development schedule or ongoing support is promised.
+ASH SYNTH LAB targets the M-VAVE FM-1 only. Preserve the upstream storage, sequencer, MIDI and hardware behaviour unless a change is separately tested and documented. Sound-bank work must not alter flash layout, JEDEC handling, bootloader or update behaviour.
 
-Earlier ports to other platforms (a desktop with SDL2, a libretro core, PortMaster, the M5Stack CoreS3) are kept for research on the [research/platforms](https://github.com/hugelton/Felucca/tree/research/platforms) branch. They come with no guarantee or support; fork the repository to use them.
+Felucca is GPL-3.0-only. Preserve upstream copyright and third-party licence notices and identify modifications. M-VAVE and FM-1 are trademarks of their respective owners; this independent project is not affiliated with or endorsed by M-VAVE.
 
-Felucca is developed with the assistance of AI coding agents (code, tests, documentation, translation, maintenance). Design, features, sounds and direction are the maintainer's or the community's; no generative AI is used for music, icons or artwork. See [On AI-Assisted Development and Responsibility](https://github.com/hugelton/Felucca/discussions/166).
-
-## Credits and licence
-
-Felucca is free software under [GPL-3.0-only](LICENSE); the Hügelton Sample Pack is CC0 1.0. The engines and hardware layer retain their own licences. See [CREDITS.md](CREDITS.md) and [LICENSING.md](LICENSING.md).
-
-M-VAVE and FM-1 are trademarks of their respective owners. Felucca is not affiliated with, endorsed by or supported by M-VAVE.
-
-Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments. ASH contributions and branding are identified separately.

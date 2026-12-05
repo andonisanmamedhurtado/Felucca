@@ -127,6 +127,37 @@ int main(void)
     bad += check("banks in 0xDC000..0xDFFFF", st_sector(OBJ_UPRESET0, 0) == 0xDC000u &&
                                                    st_sector(OBJ_UPRESET0 + 1, 1) == 0xDF000u &&
                                                    st_sector(OBJ_PROJECT0 + 3, 1) + 4096u <= 0xA0000u);
+    /* A restored backup can contain valid records with malformed step payloads. Loading a bank
+     * must normalise notes/ties/rests and constrain grid accents to actual hits. */
+    {
+        up_rec_t note = r, grid = r;
+        note.note[0] = 0xFFu; note.flags[0] = 0xFBu; /* malformed note + flags, but not a tie */
+        note.note[1] = 65u;   note.flags[1] = 0xFFu; /* tie wins over note and other flags */
+        note.note[2] = 0u;    note.flags[2] = 0xFBu; /* malformed flags without the tie bit: a rest */
+        grid.ver = UP_VER_GRID;
+        grid.engine = ENGI_DRUM;
+        grid.note[0] = 0x03u; grid.flags[0] = 0xFFu;
+        grid.note[1] = 0u;    grid.flags[1] = 0xFFu;
+        up_bank[1].magic = UP_BANK_MAGIC;
+        up_bank[1].rsize = sizeof(up_rec_t);
+        up_bank[1].nslot = UP_PER_BANK;
+        *up_rec(16) = note;
+        *up_rec(17) = grid;
+        bad += check("malformed pattern fixture saved", st_save(OBJ_UPRESET0 + 1, &up_bank[1], sizeof up_bank[1]) == 0);
+        memset(up_bank, 0, sizeof up_bank);
+        len = st_load(OBJ_UPRESET0 + 1, &up_bank[1], sizeof up_bank[1]);
+        up_bank_check(1, len);
+        bad += check("bank recovery keeps malformed note record valid", up_used(16));
+        bad += check("bank recovery clamps note 255 to 127", up_rec(16)->note[0] == 127u);
+        bad += check("bank recovery preserves accent/slide/ratchet, not tie", up_rec(16)->flags[0] ==
+                     (SF_ACCENT | SF_SLIDE | SF_RATCH));
+        bad += check("bank recovery makes tie note empty and keeps tie flag", !up_rec(16)->note[1] &&
+                     up_rec(16)->flags[1] == 4u);
+        bad += check("bank recovery clears flags on rests", !up_rec(16)->note[2] && !up_rec(16)->flags[2]);
+        bad += check("bank recovery keeps drum-grid record valid", up_used(17) && up_grid(up_rec(17)));
+        bad += check("bank recovery keeps accents only on grid hits", up_rec(17)->flags[0] == 0x03u &&
+                     !up_rec(17)->flags[1]);
+    }
     up_bank[1].rsize = 190;                                 /* another record layout */
     up_bank_check(1, (int)sizeof up_bank[1]);
     bad += check("bank with another record size -> empty", !up_used(17));

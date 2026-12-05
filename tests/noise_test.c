@@ -37,7 +37,7 @@ static uint32_t eng_noise(void)
 {
     uint32_t e;
     for (e = 0; e < NENGINES; e++)
-        if (ENGINES[e] == &ENG_NOISE)
+        if (ENGINES[e]->name && !strcmp(ENGINES[e]->name, "NOISE"))
             return e;
     return 0;
 }

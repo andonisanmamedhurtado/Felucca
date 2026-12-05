@@ -20,10 +20,14 @@
 #include "adpcm_cases.h"
 
 static int bad;
-static void mem_reset(void)                     /* every part's engine memory as at power-on (no owner, zeros) */
+static void mem_reset(void)                     /* every part's engine memory and deterministic seeds as at power-on */
 {
     memset(eng_mem, 0, sizeof eng_mem);
     memset(eng_mem_owner, 0, sizeof eng_mem_owner);
+#if FELUCCA_CPU2
+    for (uint32_t i = 0; i < NTRK; i++)
+        phys_nz[i] = 0x6A09E667;
+#endif
 }
 static void check(const char *what, int ok)
 {

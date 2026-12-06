@@ -60,3 +60,5 @@ rev_side_mix 8
 track_insert 0
 ins_drive 166
 ins_swept 228
+ash_eq_sample 40
+ash_eq_track_block 6

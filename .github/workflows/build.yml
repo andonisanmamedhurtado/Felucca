@@ -2,9 +2,9 @@ name: Build FM-1 firmware
 
 on:
   push:
-    branches: [main, ash-synth-lab/next-batch]
+    branches: [main, ash-synth-lab/next-batch, ash-sample-quantizer-tests]
   pull_request:
-    branches: [main]
+    branches: [main, ash-synth-lab/next-batch]
   workflow_dispatch:
     inputs:
       update_golden:
@@ -89,7 +89,7 @@ jobs:
           JIELI_TOOLCHAIN: ${{ github.workspace }}/../.jieli/toolchain
           AC79_SDK: ${{ runner.temp }}/fw-AC79_AIoT_SDK
           VERBOSE: "1"
-          GOLDEN_UPDATE: ${{ inputs.update_golden && '1' || '0' }}
+          GOLDEN_UPDATE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.update_golden) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[golden-candidate]'))) && '1' || '0' }}
         run: |
           export JIELI_TOOLCHAIN="$HOME/.jieli/toolchain"
           export AC79_SDK="$HOME/fw-AC79_AIoT_SDK"
@@ -104,12 +104,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Publish golden candidate for review
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.update_golden }}
+        if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.update_golden) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[golden-candidate]'))) }}
         uses: actions/upload-artifact@v4
         with:
           name: Felucca-golden-candidate
           path: tests/golden.txt
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish PHYS audio demos for listening review
+        if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.update_golden) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[golden-candidate]'))) && hashFiles('build/phys_demo/**') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ASL-PHYS-audio-review
+          path: build/phys_demo/
+          if-no-files-found: warn
           retention-days: 7
 
       - name: Publish installable firmware

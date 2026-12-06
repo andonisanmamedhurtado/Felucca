@@ -23,7 +23,8 @@
  *    no hanging note after the note-offs on any routing (USB channels 1..4, others while the
  *    selected track changes, the keys while the selected track changes, with ARP and the voice modes).
  * env: GOLDEN_UPDATE=1 rewrites GOLDEN_FILE, BUDGET_UPDATE=1 rewrites CPU_FILE (on purpose: review the
- * diff), VERBOSE=1 prints every render's numbers, JOBS=n children at once (default 8). */
+ * diff); only the exact value "1" enables either update. VERBOSE=1 prints every render's numbers,
+ * JOBS=n children at once (default 8). */
 #ifdef C1_HOST
 #include "c1_host.h"              /* a thread as the second core, every split of the parts in turn (run_tests.sh) */
 #endif
@@ -1013,11 +1014,17 @@ static job_t *add(uint32_t kind, const char *name)
     return j;
 }
 
+static int env_is_one(const char *name)
+{
+    const char *value = getenv(name);
+    return value && value[0] == '1' && value[1] == '\0';
+}
+
 int main(int argc, char **argv)
 {
     const char *gpath = argc > 1 ? argv[1] : "tests/golden.txt";
     const char *cpath = argc > 2 ? argv[2] : "tests/cpu_baseline.txt";
-    int gupd = getenv("GOLDEN_UPDATE") != 0, cupd = getenv("BUDGET_UPDATE") != 0, verbose = getenv("VERBOSE") != 0;
+    int gupd = env_is_one("GOLDEN_UPDATE"), cupd = env_is_one("BUDGET_UPDATE"), verbose = env_is_one("VERBOSE");
     uint32_t jobs_at_once = getenv("JOBS") ? (uint32_t)atoi(getenv("JOBS")) : 8u;
     static const char *const MN[4] = {"POLY", "MONO", "LEGATO", "UNISON"};
     static const char *const SN[6] = {"dry", "chorus", "delay", "reverb", "all", "dist"};
@@ -1312,5 +1319,5 @@ int main(int argc, char **argv)
     if (!gupd && (g_changed || g_gone))
         printf("regress: the sound changed. If that is intended: GOLDEN_UPDATE=1 sh tests/run_tests.sh, "
                "then review and commit tests/golden.txt\n");
-    return (!gupd && (g_changed || g_gone)) || h_fail || k_fail || (!cupd && c_fail) || crash;
+    return (!gupd && (g_changed || g_gone || g_new)) || h_fail || k_fail || (!cupd && c_fail) || crash;
 }

@@ -137,19 +137,26 @@ static inline const smp_zone_t *smp_zone(uint32_t zi)
 
 /* voice: ph[0] position (samples), ph[1] fraction Q16, s[0] predictor, s[1] step
  * index, s[2] previous sample, s[3] current sample, s[4] zone, s[5] step Q16 */
+/* IMA ADPCM nibble update. Use sign masks instead of three data-dependent
+ * branches; exact shift/add rounding is retained from the reference decoder. */
+static inline void sample_decode_code(voice_t *v, uint32_t code)
+{
+    int32_t step = IMA_STEP[(uint32_t)v->s[1] <= 88u ? v->s[1] : 88];
+    int32_t vd = step >> 3;
+    int32_t sign;
+    vd += step & -(int32_t)((code >> 2) & 1u);
+    vd += (step >> 1) & -(int32_t)((code >> 1) & 1u);
+    vd += (step >> 2) & -(int32_t)(code & 1u);
+    sign = -(int32_t)(code >> 3);
+    v->s[0] = clamp(v->s[0] + ((vd ^ sign) - sign), -32768, 32767);
+    v->s[1] = clamp(v->s[1] + IMA_IDX[code & 7u], 0, 88);
+}
+
 static inline int32_t sample_next(const smp_zone_t *z, voice_t *v, int loop)
 {
     uint32_t pos = v->ph[0], b = SMP_DATA[z->off + (pos >> 1)];
     uint32_t code = (pos & 1u) ? (b >> 4) : (b & 15u);
-    int32_t step = IMA_STEP[(uint32_t)v->s[1] <= 88u ? v->s[1] : 88], vd = step >> 3;
-    if (code & 4u)
-        vd += step;
-    if (code & 2u)
-        vd += step >> 1;
-    if (code & 1u)
-        vd += step >> 2;
-    v->s[0] = clamp(v->s[0] + ((code & 8u) ? -vd : vd), -32768, 32767);
-    v->s[1] = clamp(v->s[1] + IMA_IDX[code & 7u], 0, 88);
+    sample_decode_code(v, code);
     pos++;
     if (pos > z->le && z->looped && loop) {
         pos = z->ls;
@@ -193,6 +200,18 @@ static void sample_note_on(track_t *t, voice_t *v)
         v->s[6] = 2;             /* 2 = no sample data: the sine (smp_sine; ph[0] its phase) */
 }
 
+/* Floor-quantise signed PCM to a 2^sh step without division in the audio loop.
+ * SAMPLE input is signed 16-bit audio; sh is 0..12 (BITS / 10). */
+static int32_t sample_quantize(int32_t s, uint32_t sh)
+{
+    if (sh) {
+        uint32_t mask = (1u << sh) - 1u;
+        s = s >= 0 ? (int32_t)((uint32_t)s & ~mask)
+                   : -(int32_t)(((uint32_t)(-s) + mask) & ~mask);
+    }
+    return s;
+}
+
 static void sample_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     const int16_t *p = t->p;
@@ -233,7 +252,17 @@ static void sample_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
     for (i = 0; i < n; i++) {
         int32_t s;
         frac += stepq;
+        /* Advance in pairs at high pitch, using the same scalar tail for odd
+         * advances and one-shot ends. Keep loop restoration in sample_next. */
         while (frac >= 65536u) {
+            if (frac >= 131072u && v->ph[0] < z->n && z->n - v->ph[0] >= 2u) {
+                frac -= 131072u;
+                v->s[2] = v->s[3];
+                v->s[3] = sample_next(z, v, p[P_E3]);
+                v->s[2] = v->s[3];
+                v->s[3] = sample_next(z, v, p[P_E3]);
+                continue;
+            }
             frac -= 65536u;
             v->s[2] = v->s[3];
             if (v->ph[0] >= z->n) {                   /* one-shot reached its end */
@@ -248,12 +277,7 @@ static void sample_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
             v->s[3] = sample_next(z, v, p[P_E3]);
         }
         s = v->s[2] + (((v->s[3] - v->s[2]) * (int32_t)(frac >> 1)) >> 15);
-        if (sh) {                                     /* BITS: floor to a multiple of 2^sh, no per-sample divide */
-            uint32_t mask = (1u << sh) - 1u;
-            /* Preserve floor quantisation for negative samples without division or signed left shift. */
-            s = s >= 0 ? (int32_t)((uint32_t)s & ~mask)
-                       : -(int32_t)(((uint32_t)(-s) + mask) & ~mask);
-        }
+        s = sample_quantize(s, (uint32_t)sh);
         if (drv)
             s = softclip(s + (((s >> 2) * (drv * 150)) >> 11));   /* = s * drv * 600 / 32768, no overflow */
         v->s[7] += mulq15(s - v->s[7], lp);           /* gentle tone control (CUT) */

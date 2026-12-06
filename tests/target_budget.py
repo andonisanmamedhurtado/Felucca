@@ -14,7 +14,7 @@ import os
 import re
 import sys
 
-FUNCS = ["analog_render", "digital_render", "digital_render_legacy", "digital_render_custom", "phase_render", "phase_render_f", "lofi_render", "sample_render", "formant_render",
+FUNCS = ["analog_render", "digital_render", "digital_render_legacy", "digital_render_custom", "phase_render", "phase_render_f", "lofi_render", "sample_render", "sample_next", "sample_decode_code", "formant_render",
          "trio_render", "trio_pass", "wheel_render", "wheel_block",
          "grain_render", "grain_block", "phys_render", "drum_render", "noise_render", "fm6_render", "fm6_op_run", "fm6_op_fb", "px_modal_block", "px_modal_run", "px_memb_block",
          "px_string_excite", "px_string_run", "px_symp_run",
@@ -41,7 +41,8 @@ OPTIONAL = {"digital_render": 12, "digital_render_legacy": 333, "digital_render_
             "uac_tap48": 642,           # (absent from a FELUCCA_UAC_48K=0 or FELUCCA_UAC=0 build; 507 until felucca-bsp
                                         # 14610bd (#16) put each multiply-accumulate out of line, a call a tap)
             "mix_part": 1754,
-            "adp_render": 2577, "adp_block": 102, "adp_post": 309}   # (ADPCM: built only with FELUCCA_ADPCM=1)           # (bsp/chip/libc.c: the word-wise memset / memcpy, longer loops, faster; FELUCCA_CPU2=1, the default since 1.6.1: out of line, either core may run it)
+            "adp_render": 2577, "adp_block": 102, "adp_post": 309,
+            "sample_next": None, "sample_decode_code": None}  # SAMPLE helpers are inline when the compiler chooses   # (ADPCM: built only with FELUCCA_ADPCM=1)           # (bsp/chip/libc.c: the word-wise memset / memcpy, longer loops, faster; FELUCCA_CPU2=1, the default since 1.6.1: out of line, either core may run it)
 # a FELUCCA_CPU2=0 build (no mix_part: inlined into the audio ISR, as 1.6) has the one-core ISR, checked against this
 ONE_CORE = {"fm1_alnk0_irq": 13782}
 TOL = 0.10                      # exact (no noise): small edits pass, a grown render loop does not
@@ -53,7 +54,8 @@ dis = sys.argv[1] if len(sys.argv) > 1 else "build/felucca.dis"
 budget = sys.argv[2] if len(sys.argv) > 2 else "tests/target_budget.txt"
 LABEL = re.compile(r"^([A-Za-z_][A-Za-z_0-9.]*):$")
 INSN = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)\s*(.*)$")
-TARGET = re.compile(r"goto -?\d+ <[^>]*: ([0-9a-f]+) >")
+TARGET = re.compile(r"\bif(?:s)?\b.*?\bgoto -?\d+ <[^>]*: ([0-9a-f]+) >")
+RETURN = re.compile(r"(?:\{pc(?:,\s*[^}]*)?\}\s*=|\brts\b|\bret\b)")
 ADDRESS = re.compile(r"^\s*[0-9a-f]+:")
 UNDECODED = re.compile(r"^(?:\.\w+|\(bad\)|unknown\b|unknown_instruction\b)", re.I)
 
@@ -113,8 +115,26 @@ def cost(insns):
     heads = {}
     for a, t in insns:
         m = TARGET.search(t)
-        if m and lo <= int(m.group(1), 16) < a:
-            h = int(m.group(1), 16)
+        if not m:
+            continue
+        h = int(m.group(1), 16)
+        if not lo <= h < a:
+            continue
+        # A compiler may branch backwards to a shared function epilogue. That is
+        # not a loop: the target block returns before control can reach the branch.
+        # Only inspect the straight-line target block; stop at any intervening branch.
+        epilogue = False
+        for b, u in insns:
+            if b < h:
+                continue
+            if b >= a:
+                break
+            if RETURN.search(u):
+                epilogue = True
+                break
+            if re.search(r"\bif(?:s)?\b|\bgoto\b", u):
+                break
+        if not epilogue:
             heads[h] = max(heads.get(h, a), a)
     loops = spans(heads)
     n = divs = calls = 0

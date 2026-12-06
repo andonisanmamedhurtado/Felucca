@@ -69,6 +69,11 @@ grain_block:
  a12: 00 00  if r2 < r6 goto -14 <grain_block: a04 >
  a14: 00 00  if r1 < r6 goto -18 <grain_block: a02 >
  a16: 00 00  ret
+px_modal_run:
+ c00: 00 00  r0 = 0
+ c02: 00 00  r1 = 1
+ c04: 00 00  {pc, r4} = [sp++]
+ c06: 00 00  if r0 != 0 goto -4 <px_modal_run: c02 >
 mod_begin:
  b00: 00 00  call <trio_pass>
  b02: 00 00  r0 = r1 / r2

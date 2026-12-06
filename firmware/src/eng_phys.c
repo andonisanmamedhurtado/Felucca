@@ -101,14 +101,13 @@ static phys_slot_t *phys_slot_of(track_t *t, voice_t *v)
     return i < PHYS_POLY ? (phys_slot_t *)ENG_MEM(t - trk) + i : 0;
 }
 
-/* a clean state for model md */
-#if FELUCCA_CPU2
+/* Keep the historical xorshift32 starting state (BSP rng_state = 0x01234567),
+ * but give each part its own stream so core scheduling cannot change PHYS audio.
+ * noise32() and rng() use the same xorshift32 steps; this preserves the first draw
+ * of the former one-core path without sharing mutable RNG state across render cores. */
 _Static_assert(NTRK == 4, "phys_nz: a seed per part");
-static int32_t phys_nz[NTRK] = {0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667};   /* phys_render's reset seeds */
-#define PHYS_RSEED(t) noise32(&phys_nz[(uint32_t)((t) - trk) % NTRK])   /* the part's own (not rng(), shared) */
-#else
-#define PHYS_RSEED(t) rng()                             /* (one core: as up to 1.6) */
-#endif
+static int32_t phys_nz[NTRK] = {0x01234567, 0x01234567, 0x01234567, 0x01234567};
+#define PHYS_RSEED(t) noise32(&phys_nz[(uint32_t)((t) - trk) % NTRK])
 static void phys_reset(phys_slot_t *S, uint32_t md, uint32_t seed)
 {
     uint32_t i, *w = (uint32_t *)&S->u;
@@ -135,7 +134,7 @@ static void phys_note_on(track_t *t, voice_t *v)
     if (!S)
         return;
     if ((!v->env && !v->env_out) || S->model != md)     /* a fresh voice (not a retrigger): from rest */
-        phys_reset(S, md, PHYS_RSEED(t));
+        phys_reset(S, md, rng());             /* note-on keeps the historical shared seed order */
     switch (md) {
     case PM_MODAL:
     case PM_MEMB:
